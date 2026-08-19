@@ -58,7 +58,7 @@ except Exception as e:
 
 HOME = Path.home()
 TOOLS_DIR = HOME / "termux-video-tools"
-OUT_DIR = HOME / "storage" / "shared" / "Download"
+OUT_DIR = Path("/root/downloads")
 COOKIES_DIR = TOOLS_DIR / "cookies"
 JOBS_FILE = TOOLS_DIR / "jobs.json"
 STATIC_DIR = TOOLS_DIR / "static"
@@ -198,6 +198,23 @@ def process_job(jobid):
     cookies = job.get("cookies")
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
+
+    # Route streamrizz through its dedicated extractor (custom HLS resolver)
+    extractor_key = job.get("extractor", "generic")
+    if extractor_key == "streamrizz" and EXTRACTORS_AVAILABLE:
+        try:
+            extractor = ExtractorRegistry.find_extractor(url)
+            if extractor and extractor.info.name == "streamrizz":
+                success, message = extractor.download(url, str(outdir), fmt, cookies)
+                with JOBS_LOCK:
+                    job["status"] = "done" if success else "error"
+                    job["finished_at"] = str(datetime.utcnow())
+                    job["message"] = message
+                    job["progress"] = 100.0 if success else job.get("progress", 0.0)
+                    save_jobs()
+                return
+        except Exception as e:
+            logger.warning(f"streamrizz extractor path failed, falling back: {e}")
 
     try:
         if use_aria2:

@@ -1,38 +1,31 @@
-#!/data/data/com.termux/files/usr/bin/env bash
-# Simple wrapper for the Python tool.
+#!/bin/bash
+# Linux wrapper for termux-video-tools vidget command
 TOOLS_DIR="${HOME}/termux-video-tools"
-PY="${PREFIX:-/data/data/com.termux/files/usr}/bin/python3"
-SCRIPT="$TOOLS_DIR/video_server.py"
+export PATH="$TOOLS_DIR:$PATH"
 
-if [ ! -f "$SCRIPT" ]; then
-  echo "video_server.py not found in $TOOLS_DIR. Please place files there or adjust vidget."
-  exit 1
-fi
-
-cmd="$1"
-shift || true
-
-case "$cmd" in
-  serve)
-    # usage: vidget serve [--port 8080]
-    exec "$PY" "$SCRIPT" --serve "$@"
-    ;;
-  download)
-    # usage: vidget download <url> [--format mp4] [--use-aria2] [--cookies /path/to/cookies.txt]
-    exec "$PY" "$SCRIPT" --download "$@"
-    ;;
-  status)
-    exec "$PY" "$SCRIPT" --status "$@"
-    ;;
-  migrate)
-    # future: database migrations etc.
-    echo "No migrations to run."
-    ;;
-  *)
-    echo "Usage: vidget {serve|download|status} ..."
-    echo "  vidget serve --port 8080"
-    echo "  vidget download <URL> [--format best] [--use-aria2] [--cookies /path/to/cookies.txt]"
-    echo "  vidget status <JOB_ID>"
-    exit 1
-    ;;
+case "$1" in
+    serve)
+        exec python3 "$TOOLS_DIR/video_server.py" --serve --port "${2:-9090}"
+        ;;
+    download)
+        exec python3 "$TOOLS_DIR/video_server.py" --download "${@:2}"
+        ;;
+    status)
+        exec python3 "$TOOLS_DIR/video_server.py" --status "$2"
+        ;;
+    list-extractors)
+        exec python3 "$TOOLS_DIR/video_server.py" --list-extractors
+        ;;
+    detect)
+        exec python3 "$TOOLS_DIR/video_server.py" --detect "$2"
+        ;;
+    *)
+        echo "Usage: vidget {serve|download|status|list-extractors|detect} [args...]"
+        echo "  serve [--port N]    Start web UI (default port 9090)"
+        echo "  download <url>      Download from URL"
+        echo "  status <job_id>     Check job status"
+        echo "  list-extractors     List available extractors"
+        echo "  detect <url>        Detect extractor for URL"
+        exit 1
+        ;;
 esac
