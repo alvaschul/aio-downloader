@@ -39,26 +39,46 @@ def resolve(url):
 
     stream_html = _get(player_path, ref="https://streamrizz.com/")
     m3u8 = re.search(r'https?://[^\'"\\ < ]+\.m3u8', stream_html)
-    if not m3u8:
-        raise RuntimeError("no m3u8 manifest found in stream.php")
-    return m3u8.group(0)
+    if m3u8:
+        return m3u8.group(0)
+    # Fallback: some videos serve a direct mp4 instead of HLS
+    mp4 = re.search(r'https?://[^\'"\\ < ]+\.mp4', stream_html)
+    if mp4:
+        return mp4.group(0)
+    raise RuntimeError("no m3u8 or mp4 manifest found in stream.php")
 
 def download(url, outdir="/root/downloads", fmt="best"):
-    m3u8 = resolve(url)
+    media = resolve(url)
     outdir = os.path.expanduser(outdir)
     os.makedirs(outdir, exist_ok=True)
     # Derive a readable title from the streamrizz ID
     vid = re.search(r"/d/([A-Za-z0-9_]+)", url)
     title = vid.group(1) if vid else "streamrizz_video"
-    out_tpl = os.path.join(outdir, f"{title}.%(ext)s")
-    cmd = ["yt-dlp", "-o", out_tpl, "-f", fmt, "--socket-timeout", "30", "--merge-output-format", "mp4", m3u8]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-    if proc.returncode != 0:
-        err = proc.stderr or proc.stdout
-        lines = err.strip().splitlines()
-        real = next((l for l in lines if "ERROR:" in l), lines[-1] if lines else "unknown")
-        raise RuntimeError(f"yt-dlp failed: {real[:200]}")
-    return True, m3u8
+    out_path = os.path.join(outdir, f"{title}.mp4")
+
+    if media.endswith(".m3u8"):
+        # HLS playlist -> yt-dlp handles merging
+        cmd = ["yt-dlp", "-o", out_path, "-f", fmt, "--socket-timeout", "30",
+               "--merge-output-format", "mp4",
+               "--user-agent", UA,
+               "--referer", "https://streamrizz.com/",
+               "--add-header", "Origin:streamrizz.com",
+               media]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        if proc.returncode != 0:
+            err = proc.stderr or proc.stdout
+            lines = err.strip().splitlines()
+            real = next((l for l in lines if "ERROR:" in l), lines[-1] if lines else "unknown")
+            raise RuntimeError(f"yt-dlp failed: {real[:200]}")
+        return True, media
+    else:
+        # Direct mp4 (or other container) -> curl is more CDN-resilient
+        cmd = ["curl", "-L", "--retry", "5", "--retry-delay", "3", "--retry-all-errors",
+               "-C", "-", "-A", UA, "-e", "https://streamrizz.com/", media, "-o", out_path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+            raise RuntimeError(f"curl failed (rc={proc.returncode}): {proc.stderr[:150]}")
+        return True, media
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
