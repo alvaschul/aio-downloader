@@ -808,6 +808,7 @@
                             </div>
                             <div class="job-url" title="${(job.url || '').replace(/"/g, '&quot;')}">${truncateUrl(job.url || '')}</div>
                             <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
+                            ${progress > 0 && job.status === 'running' ? `<div class="job-meta" style="color:#ffd166;font-weight:700;">⏬ ${progress.toFixed(0)}%${job.speed ? ' · ' + job.speed : ''}</div>` : ''}
                             ${job.message ? `<div class="job-meta">${job.message}</div>` : ''}
                             <div class="job-actions">
                                 ${job.status === 'error' ? `<button class="pill-btn" onclick="retryJob('${job.id}')">Retry</button>` : ''}

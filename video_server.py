@@ -129,55 +129,75 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
     TASK_QUEUE.put(jobid)
     return jobid
 
-def run_yt_dlp_download(url, outdir, fmt, cookies_path=None):
+def _parse_progress(line):
+    """Parse a yt-dlp progress line into (percent:float|None, speed:str|None)."""
+    import re
+    m = re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
+    pct = float(m.group(1)) if m else None
+    speed = None
+    ms = re.search(r"at\s+([\d.]+\s*\w*/s)", line)
+    if ms:
+        speed = ms.group(1).strip()
+    return pct, speed
+
+
+def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
-    # Try subprocess call with timeout (more reliable on mobile)
     import subprocess
-    cmd = ["yt-dlp", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30"]
+    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30"]
     if cookies_path:
         cmd += ["--cookies", str(cookies_path)]
     cmd += [url]
     try:
-        proc = subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=600)
-        # Extract title from output
-        title = "unknown"
-        for line in (proc.stdout or "").splitlines():
-            if "Destination:" in line:
-                path = line.split("Destination:")[-1].strip()
-                title = Path(path).stem
-                break
-        return True, f"Downloaded: {title}"
-    except subprocess.CalledProcessError as e:
-        # Prefer the actual ERROR line over yt-dlp warnings
-        err_lines = (e.stderr or "").strip().splitlines()
-        real_err = next((l for l in err_lines if l.startswith("ERROR:")), err_lines[-1] if err_lines else str(e))
-        return False, f"yt-dlp failed: {real_err[:200]}"
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        speed = None
+        err_line = None
+        for line in proc.stdout:
+            line = line.strip()
+            pct, sp = _parse_progress(line)
+            if pct is not None:
+                speed = sp or speed
+                if progress_cb:
+                    progress_cb(pct, speed, line if "ERROR" in line else None)
+            if "ERROR:" in line:
+                err_line = line
+        proc.wait(timeout=600)
+        if proc.returncode != 0:
+            return False, f"yt-dlp failed: {(err_line or 'see logs')[:200]}"
+        return True, "Downloaded"
     except subprocess.TimeoutExpired:
         return False, "yt-dlp download timed out after 10 minutes"
     except Exception as e:
         return False, f"yt-dlp failed: {e}"
 
-def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None):
+
+def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None, progress_cb=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
     import subprocess
-    cmd = ["yt-dlp", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30", "--external-downloader", "aria2c", "--external-downloader-args", "-x 4 -s 4 -k 1M"]
+    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30",
+           "--external-downloader", "aria2c", "--external-downloader-args", "-x 4 -s 4 -k 1M"]
     if cookies_path:
         cmd += ["--cookies", str(cookies_path)]
     cmd += [url]
     try:
-        proc = subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=600)
-        title = "unknown"
-        for line in (proc.stdout or "").splitlines():
-            if "Destination:" in line:
-                path = line.split("Destination:")[-1].strip()
-                title = Path(path).stem
-                break
-        return True, f"Downloaded via aria2c: {title}"
-    except subprocess.CalledProcessError as e:
-        # Prefer the actual ERROR line over yt-dlp warnings
-        err_lines = (e.stderr or "").strip().splitlines()
-        real_err = next((l for l in err_lines if l.startswith("ERROR:")), err_lines[-1] if err_lines else str(e))
-        return False, f"aria2c download failed: {real_err[:200]}"
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        speed = None
+        err_line = None
+        for line in proc.stdout:
+            line = line.strip()
+            pct, sp = _parse_progress(line)
+            if pct is not None:
+                speed = sp or speed
+                if progress_cb:
+                    progress_cb(pct, speed, line if "ERROR" in line else None)
+            if "ERROR:" in line:
+                err_line = line
+        proc.wait(timeout=600)
+        if proc.returncode != 0:
+            return False, f"aria2c download failed: {(err_line or 'see logs')[:200]}"
+        return True, "Downloaded via aria2c"
     except subprocess.TimeoutExpired:
         return False, "aria2c download timed out after 10 minutes"
     except Exception as e:
@@ -199,13 +219,24 @@ def process_job(jobid):
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
 
+    # Progress callback updates the in-memory job live
+    def _cb(pct, speed, err):
+        with JOBS_LOCK:
+            if jobid in JOBS:
+                JOBS[jobid]["progress"] = round(float(pct), 1)
+                if speed:
+                    JOBS[jobid]["speed"] = speed
+                if err:
+                    JOBS[jobid]["message"] = err[:200]
+                save_jobs()
+
     # Route streamrizz through its dedicated extractor (custom HLS resolver)
     extractor_key = job.get("extractor", "generic")
     if extractor_key == "streamrizz" and EXTRACTORS_AVAILABLE:
         try:
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name == "streamrizz":
-                success, message = extractor.download(url, str(outdir), fmt, cookies)
+                success, message = extractor.download(url, str(outdir), fmt, cookies, progress_cb=_cb)
                 with JOBS_LOCK:
                     job["status"] = "done" if success else "error"
                     job["finished_at"] = str(datetime.utcnow())
@@ -218,9 +249,9 @@ def process_job(jobid):
 
     try:
         if use_aria2:
-            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies)
+            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies, progress_cb=_cb)
         else:
-            success, message = run_yt_dlp_download(url, outdir, fmt, cookies)
+            success, message = run_yt_dlp_download(url, outdir, fmt, cookies, progress_cb=_cb)
     except Exception as e:
         success = False
         message = f"Unexpected error: {e}"

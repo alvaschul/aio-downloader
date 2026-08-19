@@ -47,7 +47,7 @@ def resolve(url):
         return mp4.group(0)
     raise RuntimeError("no m3u8 or mp4 manifest found in stream.php")
 
-def download(url, outdir="/root/downloads", fmt="best"):
+def download(url, outdir="/root/downloads", fmt="best", progress_cb=None):
     media = resolve(url)
     outdir = os.path.expanduser(outdir)
     os.makedirs(outdir, exist_ok=True)
@@ -58,26 +58,57 @@ def download(url, outdir="/root/downloads", fmt="best"):
 
     if media.endswith(".m3u8"):
         # HLS playlist -> yt-dlp handles merging
-        cmd = ["yt-dlp", "-o", out_path, "-f", fmt, "--socket-timeout", "30",
+        cmd = ["yt-dlp", "--newline", "-o", out_path, "-f", fmt, "--socket-timeout", "30",
                "--merge-output-format", "mp4",
                "--user-agent", UA,
                "--referer", "https://streamrizz.com/",
                "--add-header", "Origin:streamrizz.com",
                media]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        import re as _re
+        speed = None
+        for line in proc.stdout:
+            line = line.strip()
+            m = _re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
+            if m and progress_cb:
+                sp = None
+                ms = _re.search(r"at\s+([\d.]+\s*\w*/s)", line)
+                if ms:
+                    speed = ms.group(1).strip()
+                progress_cb(float(m.group(1)), speed, line if "ERROR:" in line else None)
+        proc.wait(timeout=900)
         if proc.returncode != 0:
-            err = proc.stderr or proc.stdout
-            lines = err.strip().splitlines()
-            real = next((l for l in lines if "ERROR:" in l), lines[-1] if lines else "unknown")
-            raise RuntimeError(f"yt-dlp failed: {real[:200]}")
+            raise RuntimeError("yt-dlp failed (see logs)")
         return True, media
     else:
-        # Direct mp4 (or other container) -> curl is more CDN-resilient
+        # Direct mp4 -> curl with resume; report progress from file size
+        # First probe Content-Length for percentage
+        total = 0
+        try:
+            req = urllib.request.Request(media, headers={"User-Agent": UA, "Referer": "https://streamrizz.com/"}, method="HEAD")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                total = int(r.headers.get("Content-Length", 0))
+        except Exception:
+            total = 0
         cmd = ["curl", "-L", "--retry", "5", "--retry-delay", "3", "--retry-all-errors",
                "-C", "-", "-A", UA, "-e", "https://streamrizz.com/", media, "-o", out_path]
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=900)
-        if proc.returncode != 0 or not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
-            raise RuntimeError(f"curl failed (rc={proc.returncode}): {proc.stderr[:150]}")
+        proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # Poll file size for progress
+        import time as _t
+        while proc.poll() is None:
+            _t.sleep(1.5)
+            if not os.path.exists(out_path):
+                continue
+            sz = os.path.getsize(out_path)
+            if total > 0 and progress_cb:
+                pct = min(99.0, sz / total * 100.0)
+                progress_cb(pct, None, None)
+        proc.wait(timeout=900)
+        if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
+            raise RuntimeError("curl failed (no output)")
+        if progress_cb:
+            progress_cb(100.0, None, None)
         return True, media
 
 if __name__ == "__main__":
