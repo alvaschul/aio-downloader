@@ -230,12 +230,14 @@ def process_job(jobid):
                     JOBS[jobid]["message"] = err[:200]
                 save_jobs()
 
-    # Route streamrizz through its dedicated extractor (custom HLS resolver)
+    # Route any registered site extractor (except generic fallback) through its
+    # own download() — e.g. streamrizz (custom HLS resolver) or playmogo (reports
+    # unsupported with a truthful reason instead of a raw yt-dlp 403).
     extractor_key = job.get("extractor", "generic")
-    if extractor_key == "streamrizz" and EXTRACTORS_AVAILABLE:
+    if extractor_key not in ("generic",) and EXTRACTORS_AVAILABLE:
         try:
             extractor = ExtractorRegistry.find_extractor(url)
-            if extractor and extractor.info.name == "streamrizz":
+            if extractor and extractor.info.name != "generic":
                 success, message = extractor.download(url, str(outdir), fmt, cookies, progress_cb=_cb)
                 with JOBS_LOCK:
                     job["status"] = "done" if success else "error"
@@ -245,7 +247,7 @@ def process_job(jobid):
                     save_jobs()
                 return
         except Exception as e:
-            logger.warning(f"streamrizz extractor path failed, falling back: {e}")
+            logger.warning(f"{extractor_key} extractor path failed, falling back: {e}")
 
     try:
         if use_aria2:

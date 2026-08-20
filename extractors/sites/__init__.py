@@ -10,6 +10,7 @@ from .twitch import TwitchExtractor
 from .twitter import TwitterExtractor
 from .generic import GenericExtractor
 from .streamrizz import StreamrizzExtractor
+from .playmogo import PlaymogoExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -20,6 +21,7 @@ ExtractorRegistry.register("tiktok", TikTokExtractor)
 ExtractorRegistry.register("twitch", TwitchExtractor)
 ExtractorRegistry.register("twitter", TwitterExtractor)
 ExtractorRegistry.register("streamrizz", StreamrizzExtractor)
+ExtractorRegistry.register("playmogo", PlaymogoExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -29,5 +31,6 @@ __all__ = [
     "TwitchExtractor",
     "TwitterExtractor",
     "StreamrizzExtractor",
+    "PlaymogoExtractor",
     "GenericExtractor",
 ]
