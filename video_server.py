@@ -12,6 +12,7 @@ import os
 import sys
 import uuid
 import json
+import re
 import threading
 import queue
 import argparse
@@ -56,6 +57,15 @@ except Exception as e:
     EXTRACTORS_AVAILABLE = False
     logger.warning(f"Extractor system not available: {e}")
 
+# Google Drive auto-upload (Nagato Uploads folder)
+try:
+    import gdrive_upload as _gdrive_mod
+    GDRIVE_AVAILABLE = True
+except Exception as e:
+    _gdrive_mod = None
+    GDRIVE_AVAILABLE = False
+    logger.warning(f"gdrive_upload not available: {e}")
+
 HOME = Path.home()
 TOOLS_DIR = HOME / "termux-video-tools"
 OUT_DIR = Path("/root/downloads")
@@ -72,6 +82,18 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 JOBS = {}
 JOBS_LOCK = threading.RLock()
 TASK_QUEUE = queue.Queue()
+
+# Cancellation support for interactive queue management.
+# CANCEL_EVENTS[jobid] = threading.Event set when the user cancels a running job
+#   (the progress callback raises InterruptedError when set).
+# CANCELLED[jobid] = True is a durable flag that a cancel was requested for a
+#   running job; it is NOT cleared by the per-job finally block, so the final
+#   status decision (cancel wins over a transient kill error) can read it.
+# ACTIVE_PROCS[jobid] = subprocess.Popen so the worker can terminate it on cancel.
+CANCEL_EVENTS = {}
+CANCELLED = set()
+ACTIVE_PROCS = {}
+CANCEL_LOCK = threading.Lock()
 
 # aria2 RPC defaults
 ARIA2_HOST = "http://localhost"
@@ -96,7 +118,7 @@ def load_jobs():
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
-def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None):
+def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None):
     jobid = str(uuid.uuid4())
     
     # Detect extractor
@@ -116,6 +138,7 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
         "format": fmt or "best",
         "use_aria2": bool(use_aria2),
         "cookies": str(cookies_path) if cookies_path else None,
+        "cf_clearance": cf_clearance or None,
         "outdir": str(outdir or OUT_DIR),
         "extractor": extractor_key,
         "status": "queued",
@@ -141,7 +164,7 @@ def _parse_progress(line):
     return pct, speed
 
 
-def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None):
+def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
     import subprocess
     cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30"]
@@ -151,6 +174,8 @@ def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None):
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)
+        if on_proc:
+            on_proc(proc)
         speed = None
         err_line = None
         for line in proc.stdout:
@@ -172,7 +197,7 @@ def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None):
         return False, f"yt-dlp failed: {e}"
 
 
-def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None, progress_cb=None):
+def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
     import subprocess
     cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30",
@@ -183,6 +208,8 @@ def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)
+        if on_proc:
+            on_proc(proc)
         speed = None
         err_line = None
         for line in proc.stdout:
@@ -203,6 +230,77 @@ def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None
     except Exception as e:
         return False, f"aria2c download failed: {e}"
 
+def maybe_upload(jobid):
+    """After a successful download, auto-upload the output file to the
+    Nagato Uploads Drive folder. Finds the newest video file in the job's
+    outdir modified since the job started. Records the result on the job so
+    the UI can show it. On a CONFIRMED successful upload, the local file is
+    deleted (Drive becomes the persistent store). Runs best-effort — never
+    fails the job, and never deletes unless the upload succeeded."""
+    if not GDRIVE_AVAILABLE:
+        return
+    with JOBS_LOCK:
+        job = JOBS.get(jobid)
+        if not job or job.get("status") != "done":
+            return
+        outdir = Path(job.get("outdir") or OUT_DIR)
+        started = job.get("started_at")
+    try:
+        from datetime import datetime as _dt
+        start_ts = _dt.strptime(started, "%Y-%m-%d %H:%M:%S.%f") if started else None
+    except Exception:
+        start_ts = None
+    # candidate video files
+    exts = (".mp4", ".mkv", ".webm", ".mov", ".avi")
+    candidates = []
+    try:
+        for fn in os.listdir(outdir):
+            if fn.lower().endswith(exts):
+                fp = outdir / fn
+                try:
+                    mtime = _dt.fromtimestamp(fp.stat().st_mtime)
+                except Exception:
+                    continue
+                if start_ts and mtime < start_ts:
+                    continue
+                candidates.append((mtime, fp))
+    except Exception:
+        return
+    if not candidates:
+        return
+    candidates.sort(reverse=True)
+    target = candidates[0][1]
+    try:
+        ok, res = _gdrive_mod.upload_to_nagato(str(target))
+        with JOBS_LOCK:
+            j = JOBS.get(jobid)
+            if j:
+                if ok:
+                    j["gdrive"] = {
+                        "id": res.get("id"),
+                        "name": res.get("name"),
+                        "link": res.get("webViewLink"),
+                    }
+                    # Confirmed upload -> remove the local copy to free disk.
+                    # Drive is now the persistent store. Never deletes on failure.
+                    try:
+                        os.remove(target)
+                        j["local_deleted"] = True
+                        logger.info(f"Auto-upload OK, deleted local {target.name}")
+                    except Exception as de:
+                        logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
+                else:
+                    j["gdrive_error"] = str(res)[:200]
+                save_jobs()
+        logger.info(f"Auto-upload {target.name}: {'OK' if ok else 'FAIL ' + str(res)}")
+    except Exception as e:
+        logger.warning(f"Auto-upload failed for {target}: {e}")
+        with JOBS_LOCK:
+            j = JOBS.get(jobid)
+            if j:
+                j["gdrive_error"] = str(e)[:200]
+                save_jobs()
+
 def process_job(jobid):
     with JOBS_LOCK:
         job = JOBS.get(jobid)
@@ -216,11 +314,17 @@ def process_job(jobid):
     fmt = job.get("format", "best")
     use_aria2 = job.get("use_aria2", False)
     cookies = job.get("cookies")
+    cf_clearance = job.get("cf_clearance")
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
 
     # Progress callback updates the in-memory job live
     def _cb(pct, speed, err):
+        with CANCEL_LOCK:
+            ev = CANCEL_EVENTS.get(jobid)
+            cancelled = jobid in CANCELLED
+        if (ev is not None and ev.is_set()) or cancelled:
+            raise InterruptedError("cancelled")
         with JOBS_LOCK:
             if jobid in JOBS:
                 JOBS[jobid]["progress"] = round(float(pct), 1)
@@ -238,25 +342,76 @@ def process_job(jobid):
         try:
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name != "generic":
-                success, message = extractor.download(url, str(outdir), fmt, cookies, progress_cb=_cb)
+                success, message = extractor.download(url, str(outdir), fmt, cookies, progress_cb=_cb, cf_clearance=cf_clearance)
+                with CANCEL_LOCK:
+                    CANCEL_EVENTS.pop(jobid, None)
+                    ACTIVE_PROCS.pop(jobid, None)
+                    cancelled = jobid in CANCELLED
+                if cancelled:
+                    with JOBS_LOCK:
+                        job["status"] = "cancelled"
+                        job["message"] = "Cancelled by user"
+                        job["finished_at"] = str(datetime.utcnow())
+                        save_jobs()
+                    return
                 with JOBS_LOCK:
                     job["status"] = "done" if success else "error"
                     job["finished_at"] = str(datetime.utcnow())
                     job["message"] = message
                     job["progress"] = 100.0 if success else job.get("progress", 0.0)
                     save_jobs()
+                if success:
+                    maybe_upload(jobid)
                 return
+        except InterruptedError:
+            with JOBS_LOCK:
+                job["status"] = "cancelled"
+                job["message"] = "Cancelled by user"
+                job["finished_at"] = str(datetime.utcnow())
+                save_jobs()
+            return
         except Exception as e:
             logger.warning(f"{extractor_key} extractor path failed, falling back: {e}")
 
     try:
+        def _register(proc):
+            with CANCEL_LOCK:
+                ACTIVE_PROCS[jobid] = proc
         if use_aria2:
-            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies, progress_cb=_cb)
+            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register)
         else:
-            success, message = run_yt_dlp_download(url, outdir, fmt, cookies, progress_cb=_cb)
+            success, message = run_yt_dlp_download(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register)
+    except InterruptedError:
+        with CANCEL_LOCK:
+            CANCEL_EVENTS.pop(jobid, None)
+            ACTIVE_PROCS.pop(jobid, None)
+        with JOBS_LOCK:
+            job["status"] = "cancelled"
+            job["message"] = "Cancelled by user"
+            job["finished_at"] = str(datetime.utcnow())
+            save_jobs()
+        return
     except Exception as e:
         success = False
         message = f"Unexpected error: {e}"
+    finally:
+        with CANCEL_LOCK:
+            CANCEL_EVENTS.pop(jobid, None)
+            ACTIVE_PROCS.pop(jobid, None)
+
+    # If the user requested cancellation while this job ran, report cancelled
+    # rather than letting the short-lived failure (e.g. process killed) win.
+    with CANCEL_LOCK:
+        was_cancelled = jobid in CANCELLED
+    if was_cancelled:
+        with CANCEL_LOCK:
+            CANCELLED.discard(jobid)
+        with JOBS_LOCK:
+            job["status"] = "cancelled"
+            job["message"] = "Cancelled by user"
+            job["finished_at"] = str(datetime.utcnow())
+            save_jobs()
+        return
 
     with JOBS_LOCK:
         job["status"] = "done" if success else "error"
@@ -264,12 +419,29 @@ def process_job(jobid):
         job["message"] = message
         job["progress"] = 100.0 if success else job.get("progress", 0.0)
         save_jobs()
+    if success:
+        maybe_upload(jobid)
+
 
 def worker():
     while True:
         jobid = TASK_QUEUE.get()
         if jobid is None:
             break
+        # Skip jobs that were cancelled while still queued.
+        with CANCEL_LOCK:
+            was_cancelled = jobid in CANCEL_EVENTS or jobid in CANCELLED
+            CANCEL_EVENTS.pop(jobid, None)
+            CANCELLED.discard(jobid)
+        if was_cancelled:
+            with JOBS_LOCK:
+                if jobid in JOBS:
+                    JOBS[jobid]["status"] = "cancelled"
+                    JOBS[jobid]["message"] = "Cancelled by user"
+                    JOBS[jobid]["finished_at"] = str(datetime.utcnow())
+                    save_jobs()
+            TASK_QUEUE.task_done()
+            continue
         try:
             process_job(jobid)
         except Exception as e:
@@ -299,7 +471,17 @@ if FLASK_AVAILABLE:
         use_aria2 = request.form.get("use_aria2", "false").lower() in ("1", "true", "yes", "on")
         fmt = request.form.get("format", "best")
         url = request.form.get("url")
-        if not url:
+        cf_clearance = request.form.get("cf_clearance")
+        urls_field = request.form.get("urls")
+        if url:
+            urls = [url]
+        elif urls_field:
+            # Accept newline, comma, or whitespace separated links
+            urls = [u.strip() for u in re.split(r"[\n,]+|\s+", urls_field) if u.strip()]
+        else:
+            urls = []
+
+        if not urls:
             return jsonify({"error": "missing url"}), 400
 
         cookies_file = None
@@ -315,8 +497,13 @@ if FLASK_AVAILABLE:
             if cookies_path_field:
                 cookies_file = cookies_path_field
 
-        jid = enqueue_download(url, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR)
-        return jsonify({"job_id": jid})
+        job_ids = []
+        for u in urls:
+            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance))
+
+        if len(job_ids) == 1:
+            return jsonify({"job_id": job_ids[0]})
+        return jsonify({"job_ids": job_ids, "queued": len(job_ids)})
 
     @app.route("/api/jobs", methods=["GET"])
     def api_jobs():
@@ -338,8 +525,66 @@ if FLASK_AVAILABLE:
             if not job:
                 return jsonify({"error": "job not found"}), 404
             # enqueue a fresh job with same parameters
-            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"))
+            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"))
             return jsonify({"new_job_id": newjid})
+
+    @app.route("/api/cancel/<jobid>", methods=["POST"])
+    def api_cancel(jobid):
+        with JOBS_LOCK:
+            job = JOBS.get(jobid)
+            if not job:
+                return jsonify({"error": "job not found"}), 404
+            # queued -> mark cancelled directly; running -> signal + kill process
+            if job["status"] == "queued":
+                job["status"] = "cancelled"
+                job["message"] = "Cancelled by user"
+                job["finished_at"] = str(datetime.utcnow())
+                save_jobs()
+                with CANCEL_LOCK:
+                    CANCEL_EVENTS[jobid] = threading.Event()  # picked up by worker
+                    CANCELLED.add(jobid)
+                return jsonify({"status": "cancelled"})
+            if job["status"] == "running":
+                with CANCEL_LOCK:
+                    CANCEL_EVENTS[jobid] = threading.Event()
+                    CANCELLED.add(jobid)
+                    proc = ACTIVE_PROCS.get(jobid)
+                    if proc and proc.poll() is None:
+                        try:
+                            proc.terminate()
+                        except Exception:
+                            pass
+                job["message"] = "Cancelling..."
+                save_jobs()
+                return jsonify({"status": "cancelling"})
+            # already finished/errored/cancelled
+            return jsonify({"status": job["status"]})
+
+    @app.route("/api/remove/<jobid>", methods=["POST"])
+    def api_remove(jobid):
+        with JOBS_LOCK:
+            if jobid not in JOBS:
+                return jsonify({"error": "job not found"}), 404
+            del JOBS[jobid]
+            save_jobs()
+        with CANCEL_LOCK:
+            CANCEL_EVENTS.pop(jobid, None)
+            ACTIVE_PROCS.pop(jobid, None)
+            CANCELLED.discard(jobid)
+        return jsonify({"status": "removed"})
+
+    @app.route("/api/clear", methods=["POST"])
+    def api_clear():
+        with JOBS_LOCK:
+            removed = list(JOBS.keys())
+            JOBS.clear()
+            save_jobs()
+        with CANCEL_LOCK:
+            for jid in removed:
+                CANCEL_EVENTS.pop(jid, None)
+                ACTIVE_PROCS.pop(jid, None)
+                CANCELLED.discard(jid)
+        return jsonify({"status": "cleared", "removed": len(removed)})
 
     @app.route("/api/extractors", methods=["GET"])
     def api_extractors():
