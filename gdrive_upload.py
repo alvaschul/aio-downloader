@@ -1,36 +1,52 @@
-#!/usr/bin/env python3
-"""
-Upload local video files to Google Drive using the existing OAuth token at
-/root/.hermes/google_token.json (has the Drive scope).
+"""Google Drive auto-upload for termux-video-tools.
 
-Usage:
-  gdrive_upload.py <file1> [file2 ...]
-  gdrive_upload.py --dir /root/downloads
+Uploads finished downloads into a Google Drive folder. Configuration comes
+from the environment (or a .env-style export) — nothing private is hardcoded:
 
-Uploads each file to the Drive root (or a configurable folder). Prints the
-resulting file id + web link.
+    GDRIVE_FOLDER_ID   - destination folder id (required for uploads)
+    GOOGLE_TOKEN_PATH  - path to the OAuth token JSON
+                         (default: /root/.hermes/google_token.json)
+
+Idempotent: skips files already present in the target folder.
 """
 import os
 import sys
-import json
-import httplib2
 
-from googleapiclient.discovery import build
-from googleapiclient.http import MediaFileUpload
+from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
+from googleapiclient.http import MediaFileUpload
 
-TOKEN_PATH = "/root/.hermes/google_token.json"
-# Upload destination: the "Nagato Uploads" Drive folder.
-DRIVE_FOLDER_ID = "1z9qNiWwaU7aAugwpo3mU9t2bkRHsZ9Wu"  # "Nagato Uploads"
+# Upload destination: configured via env, no hardcoded private IDs.
+DRIVE_FOLDER_ID = os.environ.get("GDRIVE_FOLDER_ID", "")
+TOKEN_PATH = os.environ.get("GOOGLE_TOKEN_PATH", "/root/.hermes/google_token.json")
+CLIENT_SECRET_PATH = os.environ.get(
+    "GDRIVE_CLIENT_SECRET", os.path.join(os.path.dirname(os.path.abspath(__file__)), "client_secret.json")
+)
+# Match the scopes the existing token was issued with (full drive scope).
+SCOPES = ["https://www.googleapis.com/auth/drive"]
 
 
 def get_service():
-    import google.auth.transport.requests as gtr
-    creds = Credentials.from_authorized_user_file(TOKEN_PATH)
-    if creds.expired:
-        creds.refresh(gtr.Request())
-    service = build("drive", "v3", credentials=creds, cache_discovery=False)
-    return service
+    creds = None
+    if os.path.exists(TOKEN_PATH):
+        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            if not os.path.exists(CLIENT_SECRET_PATH):
+                raise RuntimeError(
+                    f"No valid token at {TOKEN_PATH} and no client secret at "
+                    f"{CLIENT_SECRET_PATH} — cannot authenticate to Drive."
+                )
+            flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_PATH, SCOPES)
+            creds = flow.run_local_server(port=0)
+        with open(TOKEN_PATH, "w") as token:
+            token.write(creds.to_json())
+    return build("drive", "v3", credentials=creds)
 
 
 def upload_file(service, path, folder_id=None):
@@ -41,7 +57,7 @@ def upload_file(service, path, folder_id=None):
         q += f" and '{folder_id}' in parents"
     existing = service.files().list(q=q, fields="files(id,name)", pageSize=1).execute()
     if existing.get("files"):
-        print(f"  SKIP (already in Nagato Uploads): {name}")
+        print(f"  SKIP (already uploaded): {name}")
         return existing["files"][0]
 
     meta = {"name": name}
@@ -58,12 +74,13 @@ def upload_file(service, path, folder_id=None):
 
 def upload_to_nagato(path):
     """
-    Upload a single file into the Nagato Uploads Drive folder.
+    Upload a single file into the configured Drive folder.
     Returns (True, {id, name, webViewLink}) on success,
             (False, error_string) on failure.
-    Idempotent: skips if a file with the same name already exists there.
     """
     try:
+        if not DRIVE_FOLDER_ID:
+            return False, "GDRIVE_FOLDER_ID not set - auto-upload disabled"
         service = get_service()
         r = upload_file(service, path, DRIVE_FOLDER_ID)
         return True, r
@@ -73,11 +90,13 @@ def upload_to_nagato(path):
 
 def main():
     args = sys.argv[1:]
+    video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
+                  ".jpg", ".jpeg", ".png", ".webp", ".gif")
     files = []
     if args and args[0] == "--dir":
         d = args[1]
         for fn in sorted(os.listdir(d)):
-            if fn.lower().endswith((".mp4", ".mkv", ".webm", ".mov", ".avi")):
+            if fn.lower().endswith(video_exts):
                 files.append(os.path.join(d, fn))
     else:
         files = args
@@ -97,7 +116,7 @@ def main():
             r = upload_file(service, f, DRIVE_FOLDER_ID)
             print(f"  OK id={r.get('id')} link={r.get('webViewLink')}")
         except Exception as e:
-            print(f"  FAIL {f}: {e}")
+            print(f"  FAIL: {e}")
 
 
 if __name__ == "__main__":

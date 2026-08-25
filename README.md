@@ -160,7 +160,14 @@ Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Spotify, So
 
 ## Google Drive Auto-Upload
 
-If `gdrive_upload.py` is configured (token in `/root/.hermes/google_token.json`), every successful job is automatically uploaded to a Google Drive folder:
+Configure via environment variables (nothing private lives in the repo):
+
+```bash
+GDRIVE_FOLDER_ID=your_drive_folder_id   # destination folder (empty = auto-upload off)
+GOOGLE_TOKEN_PATH=/path/to/oauth_token.json   # default: /root/.hermes/google_token.json
+```
+
+Every successful job is automatically uploaded to the configured Drive folder:
 
 - **Videos and images** both upload — multi-file jobs (photo albums) upload every file oldest-first so gallery order is preserved
 - The job record stores the result: single file → `gdrive: {id, name, link}`; batch → `gdrive: {count, link, items[]}`
