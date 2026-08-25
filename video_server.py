@@ -231,12 +231,14 @@ def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None
         return False, f"aria2c download failed: {e}"
 
 def maybe_upload(jobid):
-    """After a successful download, auto-upload the output file to the
-    Nagato Uploads Drive folder. Finds the newest video file in the job's
-    outdir modified since the job started. Records the result on the job so
-    the UI can show it. On a CONFIRMED successful upload, the local file is
-    deleted (Drive becomes the persistent store). Runs best-effort — never
-    fails the job, and never deletes unless the upload succeeded."""
+    """After a successful download, auto-upload the output file(s) to the
+    Nagato Uploads Drive folder. Finds files in the job's outdir modified
+    since the job started — videos AND images (galleries). Uploads every
+    candidate (oldest first so multi-file jobs keep their order). Records
+    the result on the job so the UI can show it. On a CONFIRMED successful
+    upload, the local file is deleted (Drive becomes the persistent store).
+    Runs best-effort — never fails the job, and never deletes unless the
+    upload succeeded."""
     if not GDRIVE_AVAILABLE:
         return
     with JOBS_LOCK:
@@ -250,8 +252,9 @@ def maybe_upload(jobid):
         start_ts = _dt.strptime(started, "%Y-%m-%d %H:%M:%S.%f") if started else None
     except Exception:
         start_ts = None
-    # candidate video files
-    exts = (".mp4", ".mkv", ".webm", ".mov", ".avi")
+    # candidate output files: videos + images (photo-album extractors)
+    exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
+            ".jpg", ".jpeg", ".png", ".webp", ".gif")
     candidates = []
     try:
         for fn in os.listdir(outdir):
@@ -268,38 +271,50 @@ def maybe_upload(jobid):
         return
     if not candidates:
         return
-    candidates.sort(reverse=True)
-    target = candidates[0][1]
-    try:
-        ok, res = _gdrive_mod.upload_to_nagato(str(target))
-        with JOBS_LOCK:
-            j = JOBS.get(jobid)
-            if j:
-                if ok:
-                    j["gdrive"] = {
-                        "id": res.get("id"),
-                        "name": res.get("name"),
-                        "link": res.get("webViewLink"),
-                    }
-                    # Confirmed upload -> remove the local copy to free disk.
-                    # Drive is now the persistent store. Never deletes on failure.
-                    try:
-                        os.remove(target)
-                        j["local_deleted"] = True
-                        logger.info(f"Auto-upload OK, deleted local {target.name}")
-                    except Exception as de:
-                        logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
-                else:
-                    j["gdrive_error"] = str(res)[:200]
-                save_jobs()
+    # oldest first -> multi-file jobs upload in creation order
+    candidates.sort()
+    uploaded = []   # [{id, name, link}]
+    errors = []
+    deleted_local = False
+    for _, target in candidates:
+        ok, res = False, ""
+        try:
+            ok, res = _gdrive_mod.upload_to_nagato(str(target))
+            if ok:
+                uploaded.append({
+                    "id": res.get("id"),
+                    "name": res.get("name"),
+                    "link": res.get("webViewLink"),
+                })
+                # Confirmed upload -> remove the local copy to free disk.
+                # Drive is now the persistent store. Never deletes on failure.
+                try:
+                    os.remove(target)
+                    deleted_local = True
+                except Exception as de:
+                    logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
+            else:
+                errors.append(f"{target.name}: {str(res)[:120]}")
+        except Exception as e:
+            errors.append(f"{target.name}: {str(e)[:120]}")
         logger.info(f"Auto-upload {target.name}: {'OK' if ok else 'FAIL ' + str(res)}")
-    except Exception as e:
-        logger.warning(f"Auto-upload failed for {target}: {e}")
-        with JOBS_LOCK:
-            j = JOBS.get(jobid)
-            if j:
-                j["gdrive_error"] = str(e)[:200]
-                save_jobs()
+    with JOBS_LOCK:
+        j = JOBS.get(jobid)
+        if j:
+            if uploaded:
+                if len(uploaded) == 1:
+                    j["gdrive"] = uploaded[0]
+                else:
+                    # batch: keep first link top-level for simple UI use
+                    j["gdrive"] = {
+                        "count": len(uploaded),
+                        "link": uploaded[0].get("link"),
+                        "items": uploaded,
+                    }
+                j["local_deleted"] = deleted_local
+            if errors:
+                j["gdrive_error"] = "; ".join(errors)[:200]
+            save_jobs()
 
 def process_job(jobid):
     with JOBS_LOCK:

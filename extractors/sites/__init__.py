@@ -11,6 +11,8 @@ from .twitter import TwitterExtractor
 from .generic import GenericExtractor
 from .streamrizz import StreamrizzExtractor
 from .playmogo import PlaymogoExtractor
+from .kpopping import KpoppingExtractor
+from .pinterest_dl import PinterestExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -22,6 +24,8 @@ ExtractorRegistry.register("twitch", TwitchExtractor)
 ExtractorRegistry.register("twitter", TwitterExtractor)
 ExtractorRegistry.register("streamrizz", StreamrizzExtractor)
 ExtractorRegistry.register("playmogo", PlaymogoExtractor)
+ExtractorRegistry.register("kpopping", KpoppingExtractor)
+ExtractorRegistry.register("pinterest", PinterestExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -32,5 +36,7 @@ __all__ = [
     "TwitterExtractor",
     "StreamrizzExtractor",
     "PlaymogoExtractor",
+    "KpoppingExtractor",
+    "PinterestExtractor",
     "GenericExtractor",
 ]
