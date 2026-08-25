@@ -4,7 +4,9 @@ Lightweight Termux toolset to download videos from many websites using yt-dlp, w
 
 ## Features
 - **Extensible Extractor System**: Plugin-based architecture for site-specific extraction
-- **Multi-Site Support**: Built-in extractors for YouTube, Instagram, TikTok, Twitch, Twitter/X and fallback for 1000+ other sites
+- **Multi-Site Support**: Built-in extractors for YouTube, Instagram, TikTok, Twitch, Twitter/X, Streamrizz, Kpopping, Pinterest and fallback for 1000+ other sites
+- **Photo Gallery Support**: Downloads image galleries (kpopping albums, Pinterest image pins), not just video
+- **Google Drive Auto-Upload**: Finished downloads are pushed to a Drive folder (images AND videos, multi-file batches); local copies are deleted only after a confirmed upload
 - **CLI wrapper (vidget)**: Command-line interface for quick downloads
 - **Flask web UI**: Enqueue downloads and upload cookies.txt via browser
 - **aria2 RPC integration**: Optional aria2 acceleration using aria2p
@@ -149,9 +151,20 @@ vidget status <JOB_ID>
 - **TikTok** - Individual videos
 - **Twitch** - Streams and VODs
 - **Twitter/X** - Tweets with video
+- **Streamrizz** - Embed-host videos via custom HLS resolver
+- **Kpopping** - Full-resolution K-pop photo albums (scrapes the site's Next.js data payload, preserves gallery order)
+- **Pinterest** - Image pins and pin.it shortlinks (full-res `/originals/`; yt-dlp alone fails on image pins with "No video formats found"). Video pins fall back to yt-dlp
 
 ### Generic Fallback (1000+ sites via yt-dlp)
-Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Pinterest, Spotify, SoundCloud, and many more...
+Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Spotify, SoundCloud, and many more...
+
+## Google Drive Auto-Upload
+
+If `gdrive_upload.py` is configured (token in `/root/.hermes/google_token.json`), every successful job is automatically uploaded to a Google Drive folder:
+
+- **Videos and images** both upload — multi-file jobs (photo albums) upload every file oldest-first so gallery order is preserved
+- The job record stores the result: single file → `gdrive: {id, name, link}`; batch → `gdrive: {count, link, items[]}`
+- The local copy is deleted **only after a confirmed upload** (Drive becomes the persistent store). Failed uploads never delete anything and are surfaced as `gdrive_error` on the job
 
 ## Architecture
 
@@ -171,6 +184,10 @@ extractors/
     tiktok.py         - TikTok-specific extractor
     twitch.py         - Twitch-specific extractor
     twitter.py        - Twitter/X-specific extractor
+    streamrizz.py     - Streamrizz embed-host resolver (HLS)
+    playmogo.py       - Playmogo/DoodStream (detects + reports unsupported)
+    kpopping.py       - Kpopping photo-album extractor (RSC payload -> R2 images)
+    pinterest_dl.py   - Pinterest image/video pin extractor
     generic.py        - Fallback for all other sites
 ```
 
@@ -182,8 +199,8 @@ List all available extractors and supported domains.
 **Response:**
 ```json
 {
-  "total_extractors": 6,
-  "total_domains": 5,
+  "total_extractors": 10,
+  "total_domains": 26,
   "extractors": {
     "youtube": {
       "name": "youtube",
