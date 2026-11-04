@@ -67,8 +67,11 @@ except Exception as e:
     logger.warning(f"gdrive_upload not available: {e}")
 
 HOME = Path.home()
-TOOLS_DIR = HOME / "termux-video-tools"
-OUT_DIR = Path("/root/downloads")
+# Allow non-Termux/shared deployments to select writable locations without
+# changing the default Termux layout.
+TOOLS_DIR = Path(os.environ.get("TERMUX_VIDEO_TOOLS_DIR", str(HOME / "termux-video-tools")))
+OUT_DIR = Path(os.environ.get("VIDEO_OUTPUT_DIR", str(TOOLS_DIR / "downloads")))
+GDRIVE_DELETE_LOCAL = os.environ.get("GDRIVE_DELETE_LOCAL", "false").lower() in ("1", "true", "yes", "on")
 COOKIES_DIR = TOOLS_DIR / "cookies"
 JOBS_FILE = TOOLS_DIR / "jobs.json"
 STATIC_DIR = TOOLS_DIR / "static"
@@ -243,28 +246,39 @@ def maybe_upload(jobid):
         return
     with JOBS_LOCK:
         job = JOBS.get(jobid)
-        if not job or job.get("status") != "done":
+        if not job or job.get("status") not in ("uploading", "done"):
             return
         outdir = Path(job.get("outdir") or OUT_DIR)
         started = job.get("started_at")
+        before_files = job.get("before_files")
     try:
         from datetime import datetime as _dt
         start_ts = _dt.strptime(started, "%Y-%m-%d %H:%M:%S.%f") if started else None
     except Exception:
         start_ts = None
     # candidate output files: videos + images (photo-album extractors)
-    exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
-            ".jpg", ".jpeg", ".png", ".webp", ".gif")
     candidates = []
     try:
         for fn in os.listdir(outdir):
-            if fn.lower().endswith(exts):
+            if Path(fn).suffix.lower() in _gdrive_mod.MEDIA_EXTENSIONS:
                 fp = outdir / fn
                 try:
                     mtime = _dt.fromtimestamp(fp.stat().st_mtime)
                 except Exception:
                     continue
-                if start_ts and mtime < start_ts:
+                try:
+                    signature = [fp.stat().st_mtime_ns, fp.stat().st_size]
+                except OSError:
+                    continue
+                previous = before_files.get(str(fp))
+                if before_files is not None:
+                    # Include newly-created files and files overwritten by the
+                    # current download; ignore unrelated pre-existing assets.
+                    if previous == signature:
+                        continue
+                elif start_ts and mtime < start_ts:
+                    # Backward-compatible fallback for jobs created before
+                    # before_files was introduced.
                     continue
                 candidates.append((mtime, fp))
     except Exception:
@@ -276,28 +290,22 @@ def maybe_upload(jobid):
     uploaded = []   # [{id, name, link}]
     errors = []
     deleted_local = False
-    for _, target in candidates:
-        ok, res = False, ""
-        try:
-            ok, res = _gdrive_mod.upload_to_nagato(str(target))
-            if ok:
-                uploaded.append({
-                    "id": res.get("id"),
-                    "name": res.get("name"),
-                    "link": res.get("webViewLink"),
-                })
-                # Confirmed upload -> remove the local copy to free disk.
-                # Drive is now the persistent store. Never deletes on failure.
-                try:
-                    os.remove(target)
-                    deleted_local = True
-                except Exception as de:
-                    logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
-            else:
-                errors.append(f"{target.name}: {str(res)[:120]}")
-        except Exception as e:
-            errors.append(f"{target.name}: {str(e)[:120]}")
-        logger.info(f"Auto-upload {target.name}: {'OK' if ok else 'FAIL ' + str(res)}")
+    completed = [target for _, target in candidates]
+    uploaded, errors = _gdrive_mod.upload_completed_files(
+        completed, uploader=_gdrive_mod.upload_to_nagato
+    )
+    if GDRIVE_DELETE_LOCAL:
+        for item in uploaded:
+            target = Path(item["path"])
+            try:
+                os.remove(target)
+                deleted_local = True
+            except Exception as de:
+                logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
+    for item in uploaded:
+        logger.info(f"Auto-upload {item['name']}: OK")
+    for error in errors:
+        logger.info(f"Auto-upload FAIL {error}")
     with JOBS_LOCK:
         j = JOBS.get(jobid)
         if j:
@@ -332,6 +340,13 @@ def process_job(jobid):
     cf_clearance = job.get("cf_clearance")
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
+    with JOBS_LOCK:
+        job["before_files"] = {
+            str(path): [path.stat().st_mtime_ns, path.stat().st_size]
+            for path in outdir.iterdir()
+            if path.is_file()
+        }
+        save_jobs()
 
     # Progress callback updates the in-memory job live
     def _cb(pct, speed, err):
@@ -370,13 +385,16 @@ def process_job(jobid):
                         save_jobs()
                     return
                 with JOBS_LOCK:
-                    job["status"] = "done" if success else "error"
+                    job["status"] = "uploading" if success else "error"
                     job["finished_at"] = str(datetime.utcnow())
                     job["message"] = message
                     job["progress"] = 100.0 if success else job.get("progress", 0.0)
                     save_jobs()
                 if success:
                     maybe_upload(jobid)
+                    with JOBS_LOCK:
+                        job["status"] = "done"
+                        save_jobs()
                 return
         except InterruptedError:
             with JOBS_LOCK:
@@ -429,13 +447,16 @@ def process_job(jobid):
         return
 
     with JOBS_LOCK:
-        job["status"] = "done" if success else "error"
+        job["status"] = "uploading" if success else "error"
         job["finished_at"] = str(datetime.utcnow())
         job["message"] = message
         job["progress"] = 100.0 if success else job.get("progress", 0.0)
         save_jobs()
     if success:
         maybe_upload(jobid)
+        with JOBS_LOCK:
+            job["status"] = "done"
+            save_jobs()
 
 
 def worker():

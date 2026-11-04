@@ -11,6 +11,7 @@ Idempotent: skips files already present in the target folder.
 """
 import os
 import sys
+from pathlib import Path
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -21,10 +22,19 @@ from googleapiclient.http import MediaFileUpload
 
 # Upload destination: configured via env, no hardcoded private IDs.
 DRIVE_FOLDER_ID = os.environ.get("GDRIVE_FOLDER_ID", "")
-TOKEN_PATH = os.environ.get("GOOGLE_TOKEN_PATH", "/root/.hermes/google_token.json")
-CLIENT_SECRET_PATH = os.environ.get(
-    "GDRIVE_CLIENT_SECRET", os.path.join(os.path.dirname(os.path.abspath(__file__)), "client_secret.json")
+TOOLS_DIR = Path(os.environ.get("TERMUX_VIDEO_TOOLS_DIR", Path(__file__).resolve().parent))
+TOKEN_PATH = os.environ.get(
+    "GOOGLE_TOKEN_PATH", str(TOOLS_DIR / ".runtime" / "google_token.json")
 )
+CLIENT_SECRET_PATH = os.environ.get(
+    "GDRIVE_CLIENT_SECRET", str(TOOLS_DIR / ".runtime" / "client_secret.json")
+)
+OAUTH_PORT = int(os.environ.get("GDRIVE_OAUTH_PORT", "8765"))
+MAX_FILE_BYTES = int(os.environ.get("GDRIVE_MAX_FILE_SIZE_MB", "5120")) * 1024 * 1024
+MEDIA_EXTENSIONS = frozenset(
+    ".mp4 .mkv .webm .mov .avi .jpg .jpeg .png .webp .gif".split()
+)
+TEMP_SUFFIXES = frozenset((".part", ".tmp", ".ytdl", ".aria2", ".crdownload"))
 # Match the scopes the existing token was issued with (full drive scope).
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
@@ -43,14 +53,24 @@ def get_service():
                     f"{CLIENT_SECRET_PATH} — cannot authenticate to Drive."
                 )
             flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_PATH, SCOPES)
-            creds = flow.run_local_server(port=0)
-        with open(TOKEN_PATH, "w") as token:
+            # A fixed loopback port makes one-time OAuth usable on a headless VPS
+            # through SSH forwarding: ssh -L 8765:127.0.0.1:8765 user@host.
+            creds = flow.run_local_server(port=OAUTH_PORT, host="127.0.0.1")
+        token_path = Path(TOKEN_PATH)
+        token_path.parent.mkdir(parents=True, exist_ok=True)
+        token_path.touch(mode=0o600, exist_ok=True)
+        token_path.chmod(0o600)
+        with token_path.open("w") as token:
             token.write(creds.to_json())
     return build("drive", "v3", credentials=creds)
 
 
 def upload_file(service, path, folder_id=None):
     name = os.path.basename(path)
+    size = os.path.getsize(path)
+    if size > MAX_FILE_BYTES:
+        limit_mb = MAX_FILE_BYTES // (1024 * 1024)
+        raise ValueError(f"file exceeds GDRIVE_MAX_FILE_SIZE_MB ({limit_mb} MB)")
     # idempotent: skip if a file with this name already exists in the target folder
     q = f"name = '{name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
     if folder_id:
@@ -86,6 +106,65 @@ def upload_to_nagato(path):
         return True, r
     except Exception as e:
         return False, str(e)
+
+
+def iter_completed_media(paths):
+    """Yield unique, non-empty completed media files from *paths*.
+
+    Downloaders commonly leave sidecar/partial files beside the final asset.
+    Only regular files with a supported media extension are eligible. Duplicate
+    paths and names are collapsed so a batch cannot request the same asset
+    twice; Drive-side name matching remains the final idempotency check.
+    """
+    seen_paths = set()
+    seen_names = set()
+    for raw_path in paths:
+        path = Path(raw_path)
+        try:
+            resolved = path.resolve()
+            stat = resolved.stat()
+        except (OSError, RuntimeError):
+            continue
+        if not resolved.is_file() or stat.st_size <= 0:
+            continue
+        if resolved.suffix.lower() not in MEDIA_EXTENSIONS:
+            continue
+        if any(resolved.name.lower().endswith(suffix) for suffix in TEMP_SUFFIXES):
+            continue
+        key = str(resolved)
+        name = resolved.name.lower()
+        if key in seen_paths or name in seen_names:
+            continue
+        seen_paths.add(key)
+        seen_names.add(name)
+        yield resolved
+
+
+def upload_completed_files(paths, uploader=None):
+    """Upload completed media paths, returning ``(uploaded, errors)``.
+
+    This is the shared post-download hook for CLI, custom extractors, and web
+    jobs. The uploader is injectable for tests and must return the same
+    ``(ok, result)`` pair as :func:`upload_to_nagato`.
+    """
+    uploader = uploader or upload_to_nagato
+    uploaded = []
+    errors = []
+    for target in iter_completed_media(paths):
+        try:
+            ok, result = uploader(str(target))
+            if ok:
+                uploaded.append({
+                    "id": result.get("id"),
+                    "name": result.get("name") or target.name,
+                    "link": result.get("webViewLink"),
+                    "path": str(target),
+                })
+            else:
+                errors.append(f"{target.name}: {str(result)[:120]}")
+        except Exception as exc:
+            errors.append(f"{target.name}: {str(exc)[:120]}")
+    return uploaded, errors
 
 
 def main():
