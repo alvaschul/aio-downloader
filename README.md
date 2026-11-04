@@ -152,6 +152,8 @@ vidget status <JOB_ID>
 - **Twitch** - Streams and VODs
 - **Twitter/X** - Tweets with video
 - **Streamrizz** - Embed-host videos via custom HLS resolver
+- **Vidovr** - vidovr.com `/d/<id>` embed-host resolver
+- **Jwplyr** - jwplyr.com `/d/<id>` embed-host resolver
 - **Kpopping** - Full-resolution K-pop photo albums (scrapes the site's Next.js data payload, preserves gallery order)
 - **Pinterest** - Image pins and pin.it shortlinks (full-res `/originals/`; yt-dlp alone fails on image pins with "No video formats found"). Video pins fall back to yt-dlp
 
@@ -164,8 +166,21 @@ Configure via environment variables (nothing private lives in the repo):
 
 ```bash
 GDRIVE_FOLDER_ID=your_drive_folder_id   # destination folder (empty = auto-upload off)
-GOOGLE_TOKEN_PATH=/path/to/oauth_token.json   # default: /root/.hermes/google_token.json
+GOOGLE_TOKEN_PATH=/path/to/oauth_token.json   # default: .runtime/google_token.json under the tools dir
+GDRIVE_CLIENT_SECRET=/path/to/client_secret.json  # default: .runtime/client_secret.json under the tools dir
+GDRIVE_OAUTH_PORT=8765                         # loopback OAuth callback port for SSH forwarding
+GDRIVE_MAX_FILE_SIZE_MB=5120                   # default: 5 GiB safety limit
+GDRIVE_DELETE_LOCAL=false                      # retain local downloads unless explicitly enabled
 ```
+
+One-time headless OAuth setup:
+
+1. Create a Google OAuth Desktop-app client and place its downloaded client-secret JSON at `.runtime/client_secret.json` (mode 600), or set `GDRIVE_CLIENT_SECRET` to a private path.
+2. Set `GDRIVE_FOLDER_ID` to the destination folder ID and export the variables before starting `run_shared.sh`.
+3. Forward the callback port from a trusted workstation: `ssh -N -L 8765:127.0.0.1:8765 user@vps`.
+4. Trigger the first download. Open the printed Google authorization URL in a browser, approve access, and let the loopback callback complete. The token is then stored at `.runtime/google_token.json` (mode 600).
+
+After that one-time authorization, each successful download uploads automatically when `GDRIVE_FOLDER_ID` is set. Upload failures never delete local files. Files are limited to 5 GiB by default, matching Drive's simple-upload limit; lower the limit with `GDRIVE_MAX_FILE_SIZE_MB` if desired.
 
 Every successful job is automatically uploaded to the configured Drive folder:
 

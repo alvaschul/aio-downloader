@@ -13,6 +13,8 @@ from .streamrizz import StreamrizzExtractor
 from .playmogo import PlaymogoExtractor
 from .kpopping import KpoppingExtractor
 from .pinterest_dl import PinterestExtractor
+from .vidovr import VidovrExtractor
+from .jwplyr import JwplyrExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -26,6 +28,8 @@ ExtractorRegistry.register("streamrizz", StreamrizzExtractor)
 ExtractorRegistry.register("playmogo", PlaymogoExtractor)
 ExtractorRegistry.register("kpopping", KpoppingExtractor)
 ExtractorRegistry.register("pinterest", PinterestExtractor)
+ExtractorRegistry.register("vidovr", VidovrExtractor)
+ExtractorRegistry.register("jwplyr", JwplyrExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -38,5 +42,7 @@ __all__ = [
     "PlaymogoExtractor",
     "KpoppingExtractor",
     "PinterestExtractor",
+    "VidovrExtractor",
+    "JwplyrExtractor",
     "GenericExtractor",
 ]
