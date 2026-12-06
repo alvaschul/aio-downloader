@@ -15,12 +15,68 @@ import os
 import re
 import logging
 import subprocess
+import threading
+import time
 
 from ..base import BaseExtractor, ExtractorInfo
 
 logger = logging.getLogger(__name__)
 
 GALLERY_DL = "/root/.local/bin/gallery-dl"
+
+
+def _parse_progress(line):
+    """Parse a yt-dlp ``[download]`` line into (percent|None, speed|None)."""
+    if "[download]" not in line or "%" not in line:
+        return None, None
+    pct_match = re.search(r"([\d.]+)\s*%", line)
+    pct = float(pct_match.group(1)) if pct_match else None
+    speed_match = re.search(r"\bat\s+([\d.]+[A-Za-z]*/s)", line)
+    return pct, (speed_match.group(1) if speed_match else None)
+
+
+def _run_streaming(command, timeout=900, line_cb=None):
+    """Run a command streaming merged output line by line.
+
+    Returns (returncode, lines, timed_out). A watchdog enforces the overall
+    timeout even if the child goes silent. InterruptedError raised by
+    line_cb (the server's cancel signal, via progress_cb) kills the child
+    and propagates.
+    """
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    deadline = time.monotonic() + timeout
+
+    def _watchdog():
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if proc.poll() is None:
+            proc.kill()
+
+    threading.Thread(target=_watchdog, daemon=True).start()
+    lines = []
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            lines.append(line)
+            if len(lines) > 500:
+                del lines[:250]
+            if line_cb:
+                line_cb(line)
+        proc.wait()
+    except InterruptedError:
+        proc.kill()
+        proc.wait()
+        raise
+    timed_out = proc.returncode != 0 and time.monotonic() >= deadline
+    return proc.returncode, lines, timed_out
 
 
 class PinterestExtractor(BaseExtractor):
@@ -85,11 +141,36 @@ class PinterestExtractor(BaseExtractor):
             target = (f"https://www.pinterest.com/pin/{pin_id}/" if pin_id else url)
 
             # 2. Download with gallery-dl, flatten its nested output dirs.
+            #    Streamed (not capture_output) so the cancel signal carried
+            #    by progress_cb stays live during the run; gallery-dl emits
+            #    no percentages, so progress is reported as a file count.
             before = set(os.listdir(outdir))
-            r = subprocess.run(
+            before_paths = {
+                os.path.join(root, fn)
+                for root, _dirs, files in os.walk(outdir)
+                for fn in files
+            }
+            seen = {"count": 0}
+
+            def _gallery_line(_line):
+                count = sum(
+                    1
+                    for root, _dirs, files in os.walk(outdir)
+                    for fn in files
+                    if os.path.join(root, fn) not in before_paths
+                )
+                if count != seen["count"]:
+                    seen["count"] = count
+                    if progress_cb:
+                        progress_cb(0.0, f"{count} file(s)", None)
+
+            _grc, _glines, g_timed_out = _run_streaming(
                 [GALLERY_DL, "-d", outdir, target],
-                capture_output=True, text=True, timeout=900,
+                timeout=900,
+                line_cb=_gallery_line,
             )
+            if g_timed_out:
+                return False, "pinterest download failed: gallery-dl timed out after 900 seconds"
             for root, dirs, files in list(os.walk(outdir, topdown=False)):
                 for fn in files:
                     src = os.path.join(root, fn)
@@ -106,16 +187,27 @@ class PinterestExtractor(BaseExtractor):
                 more = f" (+{len(new_files)-3} more)" if len(new_files) > 3 else ""
                 return True, f"downloaded via gallery-dl: {names}{more}"
 
-            # 3. No image assets -> try as a video pin via yt-dlp.
-            r2 = subprocess.run(
+            # 3. No image assets -> try as a video pin via yt-dlp, streamed
+            #    so progress and cancel work like the plain yt-dlp path.
+            def _video_line(line):
+                if progress_cb:
+                    pct, speed = _parse_progress(line)
+                    if pct is not None:
+                        progress_cb(pct, speed, None)
+
+            v_rc, v_lines, v_timed_out = _run_streaming(
                 ["yt-dlp", "--newline", "-o", os.path.join(outdir, "%(title)s.%(ext)s"), target],
-                capture_output=True, text=True, timeout=900,
+                timeout=900,
+                line_cb=_video_line,
             )
+            if v_timed_out:
+                return False, "pinterest download failed: yt-dlp timed out after 900 seconds"
             vids = [f for f in os.listdir(outdir) if f not in before]
-            if r2.returncode == 0 and vids:
+            if v_rc == 0 and vids:
                 return True, "downloaded video pin via yt-dlp"
-            err = ((r2.stderr or "") + (r.stdout or "")).strip().splitlines()
-            real = next((l for l in err if "ERROR" in l.upper()), err[-1] if err else "no content")
+            real = next((l for l in v_lines if "ERROR" in l.upper()), v_lines[-1] if v_lines else "no content")
             return False, str(real)[:200]
+        except InterruptedError:
+            return False, "cancelled"
         except Exception as e:
             return False, f"pinterest download failed: {e}"

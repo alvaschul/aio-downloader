@@ -1,3 +1,7 @@
+import os
+import shutil
+import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -67,26 +71,146 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertEqual(iframe, "https://detik.watch/ip129jk?id=abc123&t=tok.en")
         self.assertEqual(fetch.call_count, 3)
 
-    @patch("extractors.sites._videq.subprocess.run")
     @patch("extractors.sites._videq.resolve_video")
-    def test_download_resolved_sends_site_origin_referer(self, resolve, run):
+    def test_download_resolved_sends_site_origin_referer(self, resolve):
         resolve.return_value = (
             "https://mp4-09.overfetch.video/file-token",
             "Detik Example",
             "https://detik.watch/ip129jk?id=abc123&t=tok.en",
         )
-        run.return_value.returncode = 0
-        run.return_value.stdout = ""
-        run.return_value.stderr = ""
-        ok, _ = download_resolved("https://detik.watch/d/mlc5scgi93bg", "/tmp/out")
+        with _FakeYtdlp("printf '%s\\n' \"$@\" > \"$FAKE_YTDLP_ARGS\"\nexit 0") as fake:
+            with tempfile.TemporaryDirectory() as outdir:
+                ok, _ = download_resolved(
+                    "https://detik.watch/d/mlc5scgi93bg", outdir
+                )
+            command = fake.args()
         self.assertTrue(ok)
-        command = run.call_args[0][0]
         self.assertEqual(
             command[command.index("--referer") + 1],
             "https://detik.watch/",
         )
         self.assertEqual(command[-1], "https://mp4-09.overfetch.video/file-token")
 
+class _FakeYtdlp:
+    """A throwaway ``yt-dlp`` executable placed first on PATH.
+
+    The script body is supplied by the test; two capture files are wired
+    through the environment: $FAKE_YTDLP_ARGS receives the argv (one per
+    line) when the script runs ``printf '%s\\n' "$@" > "$FAKE_YTDLP_ARGS"``,
+    and $FAKE_YTDLP_PID is available for pid capture.
+    """
+
+    def __init__(self, body):
+        self._body = body
+        self._dir = None
+        self._args_file = None
+        self._pid_file = None
+        self._env_patch = None
+
+    def __enter__(self):
+        self._dir = tempfile.mkdtemp(prefix="fake-ytdlp-")
+        self._args_file = os.path.join(self._dir, "args.txt")
+        self._pid_file = os.path.join(self._dir, "pid.txt")
+        script = os.path.join(self._dir, "yt-dlp")
+        with open(script, "w") as fh:
+            fh.write("#!/bin/sh\n" + self._body + "\n")
+        os.chmod(script, 0o755)
+        self._env_patch = patch.dict(os.environ, {
+            "PATH": self._dir + os.pathsep + os.environ.get("PATH", ""),
+            "FAKE_YTDLP_ARGS": self._args_file,
+            "FAKE_YTDLP_PID": self._pid_file,
+        })
+        self._env_patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self._env_patch.stop()
+        shutil.rmtree(self._dir, ignore_errors=True)
+        return False
+
+    def args(self):
+        with open(self._args_file) as fh:
+            return fh.read().splitlines()
+
+    def pid(self):
+        with open(self._pid_file) as fh:
+            return int(fh.read().strip())
+
+
+_PROGRESS_SCRIPT = """printf '%s\\n' "$@" > "$FAKE_YTDLP_ARGS"
+echo "[download]   0.0% of  100.00MiB at  1.00MiB/s ETA 01:40"
+echo "[download]  25.5% of  100.00MiB at  2.00MiB/s ETA 00:37"
+echo "[download]  50.0% of  100.00MiB at  2.50MiB/s ETA 00:20"
+echo "[download]  99.9% of  100.00MiB at  3.00MiB/s ETA 00:00"
+exit 0"""
+
+_RESOLVED = (
+    "https://mp4-09.overfetch.video/file-token",
+    "Detik Example",
+    "https://detik.watch/ip129jk?id=abc123&t=tok.en",
+)
+
+
+class VideqStreamingTests(unittest.TestCase):
+    @patch("extractors.sites._videq.resolve_video", return_value=_RESOLVED)
+    def test_download_resolved_streams_progress(self, _resolve):
+        calls = []
+        with _FakeYtdlp(_PROGRESS_SCRIPT):
+            with tempfile.TemporaryDirectory() as outdir:
+                ok, _msg = download_resolved(
+                    "https://detik.watch/d/mlc5scgi93bg", outdir, "best",
+                    lambda pct, speed, err: calls.append((pct, speed, err)),
+                )
+        self.assertTrue(ok)
+        streamed = [pct for pct, _speed, _err in calls[:-1]]
+        self.assertEqual(streamed, [0.0, 25.5, 50.0, 99.9])
+        self.assertIn("2.00MiB/s", [speed for _pct, speed, _err in calls])
+        self.assertEqual(calls[-1], (100.0, "downloaded", None))
+
+    @patch("extractors.sites._videq.resolve_video", return_value=_RESOLVED)
+    def test_download_resolved_cancel_kills_process(self, _resolve):
+        def cancelling_cb(_pct, _speed, _err):
+            raise InterruptedError("cancelled")
+
+        script = (
+            'echo $$ > "$FAKE_YTDLP_PID"\n'
+            'echo "[download]  10.0% of  100.00MiB at  1.00MiB/s ETA 01:30"\n'
+            "exec sleep 60"
+        )
+        with _FakeYtdlp(script) as fake:
+            with tempfile.TemporaryDirectory() as outdir:
+                started = time.monotonic()
+                ok, msg = download_resolved(
+                    "https://detik.watch/d/mlc5scgi93bg", outdir, "best",
+                    cancelling_cb,
+                )
+                elapsed = time.monotonic() - started
+            pid = fake.pid()
+        self.assertFalse(ok)
+        self.assertEqual(msg, "cancelled")
+        self.assertLess(elapsed, 20)
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                break
+            time.sleep(0.1)
+        else:
+            self.fail(f"fake yt-dlp process {pid} still running after cancel")
+
+    @patch("extractors.sites._videq.resolve_video", return_value=_RESOLVED)
+    def test_download_resolved_failure_reports_tail(self, _resolve):
+        script = 'echo "ERROR: unable to download video data" >&2\nexit 1'
+        with _FakeYtdlp(script):
+            with tempfile.TemporaryDirectory() as outdir:
+                ok, msg = download_resolved(
+                    "https://detik.watch/d/mlc5scgi93bg", outdir
+                )
+        self.assertFalse(ok)
+        self.assertIn("ERROR: unable to download video data", msg)
+
+
+class VideqRegistryTests(unittest.TestCase):
     def test_registry_maps_both_domains(self):
         import extractors.sites  # noqa: F401
         self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/d/example").info.name, "vidovr")

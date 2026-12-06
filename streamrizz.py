@@ -108,15 +108,20 @@ def download(url, outdir="/root/downloads", fmt="best", cookies=None, progress_c
                                 text=True, bufsize=1)
         import re as _re
         speed = None
-        for line in proc.stdout:
-            line = line.strip()
-            m = _re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
-            if m and progress_cb:
-                sp = None
-                ms = _re.search(r"at\s+([\d.]+\s*\w*/s)", line)
-                if ms:
-                    speed = ms.group(1).strip()
-                progress_cb(float(m.group(1)), speed, line if "ERROR:" in line else None)
+        try:
+            for line in proc.stdout:
+                line = line.strip()
+                m = _re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
+                if m and progress_cb:
+                    sp = None
+                    ms = _re.search(r"at\s+([\d.]+\s*\w*/s)", line)
+                    if ms:
+                        speed = ms.group(1).strip()
+                    progress_cb(float(m.group(1)), speed, line if "ERROR:" in line else None)
+        except InterruptedError:
+            proc.kill()
+            proc.wait()
+            raise
         proc.wait(timeout=900)
         if proc.returncode != 0:
             raise RuntimeError("yt-dlp failed (see logs)")
@@ -136,14 +141,19 @@ def download(url, outdir="/root/downloads", fmt="best", cookies=None, progress_c
         proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         # Poll file size for progress
         import time as _t
-        while proc.poll() is None:
-            _t.sleep(1.5)
-            if not os.path.exists(out_path):
-                continue
-            sz = os.path.getsize(out_path)
-            if total > 0 and progress_cb:
-                pct = min(99.0, sz / total * 100.0)
+        try:
+            while proc.poll() is None:
+                _t.sleep(1.5)
+                if not os.path.exists(out_path):
+                    continue
+                sz = os.path.getsize(out_path)
+                if total > 0 and progress_cb:
+                    pct = min(99.0, sz / total * 100.0)
                 progress_cb(pct, None, None)
+        except InterruptedError:
+            proc.kill()
+            proc.wait()
+            raise
         proc.wait(timeout=900)
         if not os.path.exists(out_path) or os.path.getsize(out_path) == 0:
             raise RuntimeError("curl failed (no output)")

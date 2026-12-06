@@ -10,6 +10,8 @@ import logging
 import os
 import re
 import subprocess
+import threading
+import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
 from urllib.request import Request, urlopen
@@ -94,6 +96,68 @@ def resolve_video(url: str) -> Tuple[str, str, str]:
     return direct_url, title, iframe_url
 
 
+_PROGRESS_PCT_RE = re.compile(r"([\d.]+)\s*%")
+_PROGRESS_SPEED_RE = re.compile(r"\bat\s+([\d.]+[A-Za-z]*/s)")
+
+
+def _parse_progress(line: str) -> Tuple[Optional[float], Optional[str]]:
+    """Parse a yt-dlp ``[download]`` line into (percent|None, speed|None).
+
+    Kept local on purpose: video_server has its own parser, and importing it
+    from an extractor would be circular.
+    """
+    if "[download]" not in line or "%" not in line:
+        return None, None
+    pct_match = _PROGRESS_PCT_RE.search(line)
+    pct = float(pct_match.group(1)) if pct_match else None
+    speed_match = _PROGRESS_SPEED_RE.search(line)
+    return pct, (speed_match.group(1) if speed_match else None)
+
+
+def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
+    """Run yt-dlp streaming its output, forwarding progress to progress_cb.
+
+    Returns ``(returncode, last_line, timed_out)``.  A watchdog thread
+    enforces the overall timeout even if yt-dlp goes silent.  InterruptedError
+    from progress_cb (the server's cancel signal) propagates to the caller
+    after the process has been killed.
+    """
+    proc = subprocess.Popen(
+        command,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    deadline = time.monotonic() + timeout
+
+    def _watchdog():
+        while proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.25)
+        if proc.poll() is None:
+            proc.kill()
+
+    threading.Thread(target=_watchdog, daemon=True).start()
+    last_line = ""
+    try:
+        for line in proc.stdout:
+            line = line.strip()
+            if not line:
+                continue
+            last_line = line
+            if progress_cb:
+                pct, speed = _parse_progress(line)
+                if pct is not None:
+                    progress_cb(pct, speed, None)
+        proc.wait()
+    except InterruptedError:
+        proc.kill()
+        proc.wait()
+        raise
+    timed_out = proc.returncode != 0 and time.monotonic() >= deadline
+    return proc.returncode, last_line, timed_out
+
+
 def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None) -> Tuple[bool, str]:
     """Resolve a page and download its direct source with yt-dlp."""
     try:
@@ -114,10 +178,16 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
             "-f", fmt or "best", "--socket-timeout", "30",
             "--referer", referer, direct_url,
         ]
-        result = subprocess.run(command, capture_output=True, text=True, timeout=900)
-        if result.returncode != 0:
-            lines = ((result.stderr or "") + (result.stdout or "")).strip().splitlines()
-            return False, (lines[-1] if lines else "yt-dlp failed")[:240]
+        try:
+            returncode, tail, timed_out = _run_ytdlp_streaming(
+                command, progress_cb, timeout=900
+            )
+        except InterruptedError:
+            return False, "cancelled"
+        if timed_out:
+            return False, "video resolver failed: yt-dlp timed out after 900 seconds"
+        if returncode != 0:
+            return False, (tail or "yt-dlp failed")[:240]
         if progress_cb:
             progress_cb(100.0, "downloaded", None)
         return True, f"downloaded {stem}"

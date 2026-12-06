@@ -5,7 +5,6 @@ resolve natively (no built-in extractor). This plugin resolves the real HLS
 manifest and delegates the actual download to streamrizz.py -> yt-dlp.
 """
 import os
-import subprocess
 import logging
 from typing import Dict, Any, Optional
 
@@ -53,17 +52,28 @@ class StreamrizzExtractor(BaseExtractor):
             return {"error": str(e), "extractor": "streamrizz"}
 
     def download(self, url: str, outdir: str, fmt: str = "best", cookies_path=None, **kwargs) -> tuple[bool, str]:
-        """Download via streamrizz.py (which calls yt-dlp on the resolved m3u8)."""
+        """Download via streamrizz.py's download() (yt-dlp on the resolved m3u8).
+
+        The module is called in-process, not through its CLI: the CLI
+        boundary silently dropped progress_cb, leaving the UI at 0% and the
+        cancel signal with nowhere to go.
+        """
         try:
-            out = subprocess.run(
-                ["python3", os.path.join(TOOLS_DIR, "streamrizz.py"), url, "--outdir", outdir, "--format", fmt],
-                capture_output=True, text=True, timeout=900,
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                "streamrizz_mod", os.path.join(TOOLS_DIR, "streamrizz.py")
             )
-            if out.returncode != 0:
-                err = out.stderr or out.stdout
-                lines = err.strip().splitlines()
-                real = next((l for l in lines if l.startswith("FAIL:") or l.startswith("ERROR:")), lines[-1] if lines else "unknown")
-                return False, str(real)[:200]
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            mod.download(
+                url,
+                outdir=outdir,
+                fmt=fmt,
+                progress_cb=kwargs.get("progress_cb"),
+                cf_clearance=kwargs.get("cf_clearance"),
+            )
             return True, "downloaded via streamrizz"
+        except InterruptedError:
+            return False, "cancelled"
         except Exception as e:
-            return False, f"streamrizz download failed: {e}"
+            return False, f"streamrizz download failed: {e}"[:200]
