@@ -194,6 +194,40 @@ def save_jobs():
     except Exception as e:
         logger.error(f"Failed to save jobs: {e}")
 
+# Jobs in these states have no live worker after a restart: the process
+# that owned them is gone, so nothing will ever move them again. Every
+# other status in the store is terminal and is left exactly as saved.
+NON_TERMINAL_STATUSES = ("queued", "running", "uploading", "cancelling")
+INTERRUPTED_MESSAGE = "Interrupted by server restart — retry resumes from the partial file"
+
+def reconcile_interrupted_jobs():
+    """Mark jobs left non-terminal by a previous server process as errored.
+
+    Job records persist across restarts, but their workers do not: a job
+    saved as queued/running/uploading/cancelling would sit in that state
+    forever, holding a parallel slot, with no process able to finish or
+    cancel it. Downloads are NOT auto-restarted — the user retries
+    manually, and yt-dlp resumes from the .part file left behind.
+    """
+    reconciled = 0
+    with JOBS_LOCK:
+        for jobid, job in JOBS.items():
+            previous = job.get("status")
+            if previous not in NON_TERMINAL_STATUSES:
+                continue
+            job["status"] = "error"
+            job["message"] = INTERRUPTED_MESSAGE
+            job["finished_at"] = str(datetime.utcnow())
+            reconciled += 1
+            logger.warning(
+                f"Job {jobid} was '{previous}' when the server stopped — "
+                f"marked error (interrupted by server restart)"
+            )
+        if reconciled:
+            save_jobs()
+    if reconciled:
+        logger.info(f"Reconciled {reconciled} interrupted job(s) from the previous run")
+
 def load_jobs():
     if JOBS_FILE.exists():
         try:
@@ -202,6 +236,7 @@ def load_jobs():
             with JOBS_LOCK:
                 JOBS.update(data)
             logger.info(f"Loaded {len(JOBS)} jobs from persistent storage")
+            reconcile_interrupted_jobs()
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
