@@ -17,6 +17,7 @@ from .vidovr import VidovrExtractor
 from .jwplyr import JwplyrExtractor
 from .detikwatch import DetikwatchExtractor
 from .jvplayer import JvplayerExtractor
+from .aceimg import AceimgExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -34,6 +35,7 @@ ExtractorRegistry.register("vidovr", VidovrExtractor)
 ExtractorRegistry.register("jwplyr", JwplyrExtractor)
 ExtractorRegistry.register("detikwatch", DetikwatchExtractor)
 ExtractorRegistry.register("jvplayer", JvplayerExtractor)
+ExtractorRegistry.register("aceimg", AceimgExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -50,5 +52,6 @@ __all__ = [
     "JwplyrExtractor",
     "DetikwatchExtractor",
     "JvplayerExtractor",
+    "AceimgExtractor",
     "GenericExtractor",
 ]

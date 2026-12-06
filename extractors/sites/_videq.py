@@ -198,7 +198,7 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
         direct_url, title, _ = resolve_video(url)
         os.makedirs(outdir, exist_ok=True)
         # Use the source page id for a stable, filesystem-safe output name.
-        match = re.search(r"/d/([A-Za-z0-9_-]+)", url)
+        match = re.search(r"/(?:d|e)/([A-Za-z0-9_-]+)", url)
         stem = match.group(1) if match else re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._")
         stem = stem or "video"
         output = os.path.join(outdir, f"{stem}.%(ext)s")

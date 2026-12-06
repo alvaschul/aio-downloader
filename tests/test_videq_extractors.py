@@ -25,6 +25,12 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/d/zpdpprdapi8v"))
         self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/d/mlc5scgi93bg"))
         self.assertTrue(JvplayerExtractor().can_extract("https://jvplayer.org/d/ww7f2r0cr5im"))
+        # /e/<id> is an alternate route to the same watch page on every
+        # family host (verified live on vidovr/jvplayer/detik 2026-12-07).
+        self.assertTrue(VidovrExtractor().can_extract("https://vidovr.com/e/hv5livk13y4r"))
+        self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/e/bt0o3ecfr8sg"))
+        self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/e/mlc5scgi93bg"))
+        self.assertTrue(JvplayerExtractor().can_extract("https://jvplayer.org/e/ww7f2r0cr5im"))
         self.assertFalse(VidovrExtractor().can_extract("https://notvidovr.com/d/example"))
         self.assertFalse(JwplyrExtractor().can_extract("https://jwplyr.com/watch/example"))
         self.assertFalse(DetikwatchExtractor().can_extract("https://notdetik.watch/d/example"))
@@ -90,6 +96,36 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertEqual(title, "0h9l7iytntvx.mp4")
         self.assertEqual(iframe, "https://jvplayer.org/ip129jk?id=6d69&t=tok.en")
         self.assertEqual(fetch.call_count, 3)
+
+    @patch("extractors.sites._videq._fetch_html")
+    def test_resolve_video_embed_route_e(self, fetch):
+        # The /e/<id> route serves the same watch page as /d/<id>
+        # (verified byte-identical on vidovr), so the same three-hop
+        # chain resolves it.
+        fetch.side_effect = [
+            '<title>Landing</title><iframe src="/ip129jk?id=1&amp;t=abc"></iframe>',
+            'const playerPath = "https://vidovr.com/stream.php?bucket=vidoycdn\\\\u0026id=example";',
+            '<title>Example video.mp4</title><video><source src="https://mp4-09.overfetch.video/file-token"></video>',
+        ]
+        direct, title, iframe = resolve_video("https://vidovr.com/e/example")
+        self.assertEqual(direct, "https://mp4-09.overfetch.video/file-token")
+        self.assertEqual(title, "Example video.mp4")
+        self.assertEqual(fetch.call_count, 3)
+
+    @patch("extractors.sites._videq.resolve_video")
+    def test_download_resolved_embed_route_uses_id_as_output_stem(self, resolve):
+        resolve.return_value = (
+            "https://mp4-09.overfetch.video/file-token",
+            "Some Title",
+            "https://vidovr.com/ip129jk?id=1&t=abc",
+        )
+        with _FakeYtdlp("printf '%s\\n' \"$@\" > \"$FAKE_YTDLP_ARGS\"\nexit 0") as fake:
+            with tempfile.TemporaryDirectory() as outdir:
+                ok, _ = download_resolved("https://vidovr.com/e/hv5livk13y4r", outdir)
+            command = fake.args()
+        self.assertTrue(ok)
+        output = command[command.index("-o") + 1]
+        self.assertTrue(output.endswith("hv5livk13y4r.%(ext)s"), output)
 
     @patch("extractors.sites._videq.resolve_video")
     def test_download_resolved_jvplayer_sends_site_origin_referer(self, resolve):
@@ -261,6 +297,8 @@ class VideqRegistryTests(unittest.TestCase):
         self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/d/example").info.name, "jwplyr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://detik.watch/d/example").info.name, "detikwatch")
         self.assertEqual(ExtractorRegistry.find_extractor("https://jvplayer.org/d/example").info.name, "jvplayer")
+        self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/e/example").info.name, "vidovr")
+        self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/e/example").info.name, "jwplyr")
 
 
 if __name__ == "__main__":

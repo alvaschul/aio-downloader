@@ -14,7 +14,7 @@ class DetikwatchExtractor(BaseExtractor):
     )
 
     def can_extract(self, url: str) -> bool:
-        return supported_host(url, ("detik.watch",)) and "/d/" in url
+        return supported_host(url, ("detik.watch",)) and ("/d/" in url or "/e/" in url)
 
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
         try:

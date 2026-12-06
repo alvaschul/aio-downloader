@@ -209,10 +209,11 @@ vidget status <JOB_ID>
 - **Twitch** - Streams and VODs
 - **Twitter/X** - Tweets with video
 - **Streamrizz** - Embed-host videos via custom HLS resolver
-- **Vidovr** - vidovr.com `/d/<id>` embed-host resolver
-- **Jwplyr** - jwplyr.com `/d/<id>` embed-host resolver
-- **Detikwatch** - detik.watch `/d/<id>` embed-host resolver
-- **Jvplayer** - jvplayer.org `/d/<id>` embed-host resolver
+- **Vidovr** - vidovr.com `/d/<id>` and `/e/<id>` embed-host resolver
+- **Jwplyr** - jwplyr.com `/d/<id>` and `/e/<id>` embed-host resolver
+- **Detikwatch** - detik.watch `/d/<id>` and `/e/<id>` embed-host resolver
+- **Jvplayer** - jvplayer.org `/d/<id>` and `/e/<id>` embed-host resolver
+- **Aceimg** - aceimg.com file shares (CDN direct files on cdn/cdn2.aceimg.com and `upload/?f=` viewer links; images and videos)
 - **Kpopping** - Full-resolution K-pop photo albums (scrapes the site's Next.js data payload, preserves gallery order)
 - **Pinterest** - Image pins and pin.it shortlinks (full-res `/originals/`; yt-dlp alone fails on image pins with "No video formats found"). Video pins fall back to yt-dlp
 
