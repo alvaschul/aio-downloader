@@ -16,6 +16,7 @@ from .pinterest_dl import PinterestExtractor
 from .vidovr import VidovrExtractor
 from .jwplyr import JwplyrExtractor
 from .detikwatch import DetikwatchExtractor
+from .jvplayer import JvplayerExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -32,6 +33,7 @@ ExtractorRegistry.register("pinterest", PinterestExtractor)
 ExtractorRegistry.register("vidovr", VidovrExtractor)
 ExtractorRegistry.register("jwplyr", JwplyrExtractor)
 ExtractorRegistry.register("detikwatch", DetikwatchExtractor)
+ExtractorRegistry.register("jvplayer", JvplayerExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -47,5 +49,6 @@ __all__ = [
     "VidovrExtractor",
     "JwplyrExtractor",
     "DetikwatchExtractor",
+    "JvplayerExtractor",
     "GenericExtractor",
 ]

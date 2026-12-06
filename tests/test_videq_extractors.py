@@ -14,6 +14,7 @@ from extractors.sites._videq import (
     resolve_video,
 )
 from extractors.sites.detikwatch import DetikwatchExtractor
+from extractors.sites.jvplayer import JvplayerExtractor
 from extractors.sites.jwplyr import JwplyrExtractor
 from extractors.sites.vidovr import VidovrExtractor
 
@@ -23,10 +24,13 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertTrue(VidovrExtractor().can_extract("https://vidovr.com/d/hv5livk13y4r"))
         self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/d/zpdpprdapi8v"))
         self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/d/mlc5scgi93bg"))
+        self.assertTrue(JvplayerExtractor().can_extract("https://jvplayer.org/d/ww7f2r0cr5im"))
         self.assertFalse(VidovrExtractor().can_extract("https://notvidovr.com/d/example"))
         self.assertFalse(JwplyrExtractor().can_extract("https://jwplyr.com/watch/example"))
         self.assertFalse(DetikwatchExtractor().can_extract("https://notdetik.watch/d/example"))
         self.assertFalse(DetikwatchExtractor().can_extract("https://detik.watch/watch/example"))
+        self.assertFalse(JvplayerExtractor().can_extract("https://notjvplayer.org/d/example"))
+        self.assertFalse(JvplayerExtractor().can_extract("https://jvplayer.org/f/31nqb1ll8qt"))
 
     def test_embed_chain_parsing(self):
         page_url = "https://vidovr.com/d/example"
@@ -70,6 +74,42 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertEqual(title, "Detik Example")
         self.assertEqual(iframe, "https://detik.watch/ip129jk?id=abc123&t=tok.en")
         self.assertEqual(fetch.call_count, 3)
+
+    @patch("extractors.sites._videq._fetch_html")
+    def test_resolve_video_jvplayer_var_src_iframe(self, fetch):
+        # jvplayer.org declares the embed URL as a `var SRC = '...'`
+        # inline-script string (the same signed /ip129jk hop as the
+        # rest of the family, bucket vidoycdn).
+        fetch.side_effect = [
+            "<script>var SRC = '/ip129jk?id=6d69&amp;t=tok.en';</script>",
+            'var playerPath = "https://jvplayer.org/stream.php?bucket=vidoycdn\\u0026id=ww7f2r0cr5im";',
+            '<title>0h9l7iytntvx.mp4</title><video><source src="https://mp4-10.overfetch.video/file-token"></video>',
+        ]
+        direct, title, iframe = resolve_video("https://jvplayer.org/d/ww7f2r0cr5im")
+        self.assertEqual(direct, "https://mp4-10.overfetch.video/file-token")
+        self.assertEqual(title, "0h9l7iytntvx.mp4")
+        self.assertEqual(iframe, "https://jvplayer.org/ip129jk?id=6d69&t=tok.en")
+        self.assertEqual(fetch.call_count, 3)
+
+    @patch("extractors.sites._videq.resolve_video")
+    def test_download_resolved_jvplayer_sends_site_origin_referer(self, resolve):
+        resolve.return_value = (
+            "https://mp4-10.overfetch.video/file-token",
+            "0h9l7iytntvx.mp4",
+            "https://jvplayer.org/ip129jk?id=6d69&t=tok.en",
+        )
+        with _FakeYtdlp("printf '%s\\n' \"$@\" > \"$FAKE_YTDLP_ARGS\"\nexit 0") as fake:
+            with tempfile.TemporaryDirectory() as outdir:
+                ok, _ = download_resolved(
+                    "https://jvplayer.org/d/ww7f2r0cr5im", outdir
+                )
+            command = fake.args()
+        self.assertTrue(ok)
+        self.assertEqual(
+            command[command.index("--referer") + 1],
+            "https://jvplayer.org/",
+        )
+        self.assertEqual(command[-1], "https://mp4-10.overfetch.video/file-token")
 
     @patch("extractors.sites._videq.resolve_video")
     def test_download_resolved_sends_site_origin_referer(self, resolve):
@@ -220,6 +260,7 @@ class VideqRegistryTests(unittest.TestCase):
         self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/d/example").info.name, "vidovr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/d/example").info.name, "jwplyr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://detik.watch/d/example").info.name, "detikwatch")
+        self.assertEqual(ExtractorRegistry.find_extractor("https://jvplayer.org/d/example").info.name, "jvplayer")
 
 
 if __name__ == "__main__":
