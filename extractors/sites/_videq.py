@@ -104,9 +104,15 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
         stem = match.group(1) if match else re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._")
         stem = stem or "video"
         output = os.path.join(outdir, f"{stem}.%(ext)s")
+        # The file CDN 403s without a Referer; the direct source is embedded
+        # by a player page on the watch site's own origin, so send that
+        # origin as the Referer exactly as a browser would.
+        parsed = urlparse(url)
+        referer = f"{parsed.scheme}://{parsed.netloc}/"
         command = [
             "yt-dlp", "--newline", "--no-playlist", "-o", output,
-            "-f", fmt or "best", "--socket-timeout", "30", direct_url,
+            "-f", fmt or "best", "--socket-timeout", "30",
+            "--referer", referer, direct_url,
         ]
         result = subprocess.run(command, capture_output=True, text=True, timeout=900)
         if result.returncode != 0:

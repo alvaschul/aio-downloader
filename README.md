@@ -211,6 +211,7 @@ vidget status <JOB_ID>
 - **Streamrizz** - Embed-host videos via custom HLS resolver
 - **Vidovr** - vidovr.com `/d/<id>` embed-host resolver
 - **Jwplyr** - jwplyr.com `/d/<id>` embed-host resolver
+- **Detikwatch** - detik.watch `/d/<id>` embed-host resolver
 - **Kpopping** - Full-resolution K-pop photo albums (scrapes the site's Next.js data payload, preserves gallery order)
 - **Pinterest** - Image pins and pin.it shortlinks (full-res `/originals/`; yt-dlp alone fails on image pins with "No video formats found"). Video pins fall back to yt-dlp
 
