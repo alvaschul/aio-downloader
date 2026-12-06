@@ -17,6 +17,7 @@ All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ oth
 - **Smart Format Selection**: Site-specific format defaults and auto-selection
 - **Live Stream Support**: Download live streams from supported platforms
 - **Playlist Support**: Batch download playlists with an item cap (`--playlist-cap N`); one bad item doesn't kill the batch, and a download archive makes re-runs skip completed items
+- **Parallel Downloads**: A worker pool runs several downloads at once (`max_parallel` setting, default 2, up to 4); cancelling one job kills only that job's process — the others keep going
 - **Site Detection**: Automatic extractor detection with `/api/detect` endpoint
 - **Extractor API**: Query `/api/extractors` to see all supported sites
 
@@ -193,6 +194,21 @@ vidget status <JOB_ID>
 ### Generic Fallback (1000+ sites via yt-dlp)
 Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Spotify, SoundCloud, and many more...
 
+## Parallel Downloads
+
+It lives in the same local `settings.json` as the Drive settings, and is editable in the web UI's **Drive Settings** card, via `GET`/`POST /api/settings`, or by editing `settings.json` directly.
+
+Downloads run on a small worker pool instead of one at a time:
+
+```json
+{"max_parallel": 2}
+```
+
+- `max_parallel` is clamped to **1–4** (default **2**). `$AIO_MAX_PARALLEL` overrides the setting.
+- Raising the value takes effect immediately; lowering it takes effect as running jobs finish (no download is ever interrupted by a settings change).
+- Cancellation stays strictly per job: each job's yt-dlp process is tracked by job id, so cancelling one download terminates only its own process — parallel jobs continue untouched. A playlist still counts as one job.
+- The post-download Drive upload phase is serialized across jobs, and each output file is claimed by exactly one job, so parallel jobs sharing an output folder can't upload (or delete) each other's files.
+
 ## Google Drive Auto-Upload
 
 **Your Drive token never leaves your machine and is never committed.** A fresh clone contains zero accounts and zero credentials — every install signs in with its *own* Google account, locally, and the token is stored only in the state/tools dir (covered by `.gitignore`: `.runtime/`, `gdrive-accounts/`, `settings.json`).
@@ -343,7 +359,7 @@ cookies_file: (optional file)
 Show this machine's Drive settings: the saved `drive_account` / `drive_folder`, the effective account, and the accounts present on disk (`name`, `email` when known, `active`). Token contents are never returned.
 
 #### POST `/api/settings`
-Update Drive settings (JSON or form): `drive_account` (must be an account present on this machine, or empty for auto) and/or `drive_folder` (folder name or ID). Invalid values return `400`.
+Update local settings (JSON or form): `drive_account` (must be an account present on this machine, or empty for auto), `drive_folder` (folder name or ID), `max_parallel` (worker-pool size, clamped 1–4). Invalid values return `400`.
 
 #### GET `/api/jobs`
 List all download jobs.

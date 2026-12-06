@@ -5,6 +5,8 @@ Features:
 - Extensible extractor plugin system for site-specific handling
 - yt-dlp downloads (via Python API or subprocess) with resume/retries
 - Format presets: best, 1080p, 720p, 480p, audio (MP3)
+- Parallel download queue: a worker pool (settings "max_parallel",
+  default 2, 1..4) with strictly per-job cancellation
 - Playlist support with an item cap, per-item failure isolation and a
   download archive so re-runs skip completed items
 - aria2 integration via aria2p RPC (extract direct URLs via yt-dlp then add to aria2)
@@ -107,6 +109,8 @@ def drive_settings_view():
         "drive_folder": "",
         "effective_account": "",
         "accounts": [],
+        "max_parallel": 2,
+        "effective_max_parallel": 2,
     }
     if not DRIVE_SETTINGS_AVAILABLE:
         return view
@@ -116,6 +120,8 @@ def drive_settings_view():
     view["effective_account"] = _drive_settings.active_account_name(settings)
     view["accounts"] = _drive_settings.list_accounts()
     view["env_folder_id"] = os.environ.get("GDRIVE_FOLDER_ID", "")
+    view["max_parallel"] = settings.get("max_parallel", 2)
+    view["effective_max_parallel"] = _drive_settings.effective_max_parallel(settings)
     return view
 
 # Platform layer (Termux vs Linux paths) — falls back to the historical
@@ -164,6 +170,14 @@ CANCELLED = set()
 ACTIVE_PROCS = {}
 CANCEL_LOCK = threading.Lock()
 
+# Parallel workers share the output dir, so the post-download upload phase
+# is serialized and each output file is claimed by exactly one job —
+# otherwise two jobs finishing together could both try to upload (or
+# delete) the same new file. CLAIMED_FILES holds resolved paths already
+# taken by some job's upload pass.
+UPLOAD_LOCK = threading.Lock()
+CLAIMED_FILES = set()
+
 # aria2 RPC defaults
 ARIA2_HOST = "http://localhost"
 ARIA2_PORT = 6800
@@ -189,7 +203,7 @@ def load_jobs():
 
 def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None):
     jobid = str(uuid.uuid4())
-    
+
     # Detect extractor
     extractor_key = "generic"
     if EXTRACTORS_AVAILABLE:
@@ -200,7 +214,7 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
                 logger.info(f"Selected extractor '{extractor_key}' for URL: {url[:60]}...")
         except Exception as e:
             logger.warning(f"Failed to detect extractor: {e}")
-    
+
     job = {
         "id": jobid,
         "url": url,
@@ -420,6 +434,18 @@ def maybe_upload(jobid):
         return
     # oldest first -> multi-file jobs upload in creation order
     candidates.sort()
+    # Claim this job's files before uploading: with parallel workers, a
+    # file another job already claimed belongs to that job's upload pass.
+    with JOBS_LOCK:
+        claimed_now = []
+        for _, fp in candidates:
+            key = str(fp)
+            if key not in CLAIMED_FILES:
+                CLAIMED_FILES.add(key)
+                claimed_now.append(fp)
+    candidates = [(m, fp) for (m, fp) in candidates if fp in claimed_now]
+    if not candidates:
+        return
     uploaded = []   # [{id, name, link}]
     errors = []
     deleted_local = False
@@ -541,7 +567,8 @@ def process_job(jobid):
                     job["progress"] = 100.0 if success else job.get("progress", 0.0)
                     save_jobs()
                 if success:
-                    maybe_upload(jobid)
+                    with UPLOAD_LOCK:
+                        maybe_upload(jobid)
                     with JOBS_LOCK:
                         job["status"] = "done"
                         save_jobs()
@@ -603,44 +630,97 @@ def process_job(jobid):
         job["progress"] = 100.0 if success else job.get("progress", 0.0)
         save_jobs()
     if success:
-        maybe_upload(jobid)
+        with UPLOAD_LOCK:
+            maybe_upload(jobid)
         with JOBS_LOCK:
             job["status"] = "done"
             save_jobs()
 
 
 def worker():
-    while True:
-        jobid = TASK_QUEUE.get()
-        if jobid is None:
-            break
-        # Skip jobs that were cancelled while still queued.
-        with CANCEL_LOCK:
-            was_cancelled = jobid in CANCEL_EVENTS or jobid in CANCELLED
-            CANCEL_EVENTS.pop(jobid, None)
-            CANCELLED.discard(jobid)
-        if was_cancelled:
-            with JOBS_LOCK:
-                if jobid in JOBS:
-                    JOBS[jobid]["status"] = "cancelled"
-                    JOBS[jobid]["message"] = "Cancelled by user"
-                    JOBS[jobid]["finished_at"] = str(datetime.utcnow())
-                    save_jobs()
+    """One worker of the download pool. Workers are interchangeable: each
+    pulls job ids from the shared queue and runs process_job(). Cancel
+    state is keyed by job id (CANCEL_EVENTS / CANCELLED / ACTIVE_PROCS),
+    so a worker only ever touches its own job's process — cancelling one
+    job cannot disturb another worker's download."""
+    global _ACTIVE_WORKERS
+    try:
+        while True:
+            # Pool shrink: surplus workers exit instead of taking new jobs.
+            with WORKER_LOCK:
+                if _ACTIVE_WORKERS > _workers_wanted():
+                    return
+            try:
+                jobid = TASK_QUEUE.get(timeout=1)
+            except queue.Empty:
+                continue
+            if jobid is None:
+                TASK_QUEUE.task_done()
+                return
+            # Skip jobs that were cancelled while still queued.
+            with CANCEL_LOCK:
+                was_cancelled = jobid in CANCEL_EVENTS or jobid in CANCELLED
+                CANCEL_EVENTS.pop(jobid, None)
+                CANCELLED.discard(jobid)
+            if was_cancelled:
+                with JOBS_LOCK:
+                    if jobid in JOBS:
+                        JOBS[jobid]["status"] = "cancelled"
+                        JOBS[jobid]["message"] = "Cancelled by user"
+                        JOBS[jobid]["finished_at"] = str(datetime.utcnow())
+                        save_jobs()
+                TASK_QUEUE.task_done()
+                continue
+            try:
+                process_job(jobid)
+            except Exception as e:
+                with JOBS_LOCK:
+                    if jobid in JOBS:
+                        JOBS[jobid]["status"] = "error"
+                        JOBS[jobid]["message"] = f"Worker failed: {e}"
+                        save_jobs()
             TASK_QUEUE.task_done()
-            continue
-        try:
-            process_job(jobid)
-        except Exception as e:
-            with JOBS_LOCK:
-                if jobid in JOBS:
-                    JOBS[jobid]["status"] = "error"
-                    JOBS[jobid]["message"] = f"Worker failed: {e}"
-                    save_jobs()
-        TASK_QUEUE.task_done()
+    finally:
+        with WORKER_LOCK:
+            _ACTIVE_WORKERS -= 1
 
-# Start background worker thread
-_worker_thread = threading.Thread(target=worker, daemon=True)
-_worker_thread.start()
+
+# Worker-pool bookkeeping. The pool size is a live setting (max_parallel,
+# default 2, clamped 1..4; $AIO_MAX_PARALLEL overrides): ensure_workers()
+# grows the pool immediately; shrinking takes effect as surplus workers
+# finish their current job and exit (see worker()).
+WORKER_LOCK = threading.Lock()
+_ACTIVE_WORKERS = 0
+
+
+def _workers_wanted():
+    if DRIVE_SETTINGS_AVAILABLE:
+        try:
+            return _drive_settings.effective_max_parallel()
+        except Exception:
+            pass
+    env = os.environ.get("AIO_MAX_PARALLEL", "").strip()
+    try:
+        return max(1, min(4, int(env))) if env else 2
+    except ValueError:
+        return 2
+
+
+def ensure_workers():
+    """Start workers until the pool reaches the configured size."""
+    global _ACTIVE_WORKERS
+    with WORKER_LOCK:
+        wanted = _workers_wanted()
+        while _ACTIVE_WORKERS < wanted:
+            _ACTIVE_WORKERS += 1
+            thread = threading.Thread(
+                target=worker, daemon=True, name=f"aio-worker-{_ACTIVE_WORKERS}"
+            )
+            thread.start()
+
+
+# Start the background worker pool
+ensure_workers()
 load_jobs()
 
 # Flask routes and simple static site
@@ -711,12 +791,16 @@ if FLASK_AVAILABLE:
             updates["drive_account"] = data.get("drive_account", request.form.get("drive_account", ""))
         if "drive_folder" in data or "drive_folder" in request.form:
             updates["drive_folder"] = data.get("drive_folder", request.form.get("drive_folder", ""))
+        if "max_parallel" in data or "max_parallel" in request.form:
+            updates["max_parallel"] = data.get("max_parallel", request.form.get("max_parallel", ""))
         if not updates:
             return jsonify({"error": "nothing to update"}), 400
         try:
             _drive_settings.save_settings(updates)
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
+        if "max_parallel" in updates:
+            ensure_workers()  # growing the pool takes effect immediately
         return jsonify(drive_settings_view())
 
     @app.route("/api/jobs", methods=["GET"])

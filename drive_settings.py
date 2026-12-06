@@ -17,10 +17,14 @@ Google account locally; tokens live only on that machine, in:
 
 settings.json holds only non-secret preferences:
 
-    {"drive_account": "<name or ''>", "drive_folder": "<name, id, or ''>"}
+    {"drive_account": "<name or ''>", "drive_folder": "<name, id, or ''>",
+     "max_parallel": 2}
 
 An empty drive_account means "auto": when exactly one account exists on
 this machine it is used; with several, the user must pick one.
+
+max_parallel is how many downloads the worker pool runs at once
+(1..4, default 2; $AIO_MAX_PARALLEL overrides it).
 """
 import json
 import os
@@ -40,7 +44,14 @@ LEGACY_TOKEN_RELPATH = Path(".runtime") / "google_token.json"
 LOCAL_ACCOUNT = "local"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
-DEFAULT_SETTINGS = {"drive_account": "", "drive_folder": ""}
+PARALLEL_DEFAULT = 2
+PARALLEL_MIN = 1
+PARALLEL_MAX = 4
+DEFAULT_SETTINGS = {
+    "drive_account": "",
+    "drive_folder": "",
+    "max_parallel": PARALLEL_DEFAULT,
+}
 
 
 def state_dir() -> Path:
@@ -126,18 +137,47 @@ def save_account_email(name, email):
         pass
 
 
+def _clamp_parallel(value) -> int:
+    return max(PARALLEL_MIN, min(PARALLEL_MAX, int(value)))
+
+
 def load_settings() -> dict:
-    settings = dict(DEFAULT_SETTINGS)
+    settings = {
+        "drive_account": "",
+        "drive_folder": "",
+        "max_parallel": PARALLEL_DEFAULT,
+    }
     try:
         data = json.loads(settings_path().read_text())
     except Exception:
         return settings
     if isinstance(data, dict):
-        for key in DEFAULT_SETTINGS:
-            value = data.get(key)
-            if isinstance(value, str):
-                settings[key] = value
+        for key in ("drive_account", "drive_folder"):
+            if isinstance(data.get(key), str):
+                settings[key] = data[key]
+        raw_parallel = data.get("max_parallel")
+        if isinstance(raw_parallel, bool):
+            pass
+        elif isinstance(raw_parallel, int):
+            settings["max_parallel"] = _clamp_parallel(raw_parallel)
+        elif isinstance(raw_parallel, str) and raw_parallel.strip().isdigit():
+            settings["max_parallel"] = _clamp_parallel(int(raw_parallel.strip()))
     return settings
+
+
+def effective_max_parallel(settings=None) -> int:
+    """Worker-pool size: $AIO_MAX_PARALLEL > settings > default, clamped 1..4."""
+    env = os.environ.get("AIO_MAX_PARALLEL", "").strip()
+    if env:
+        try:
+            return _clamp_parallel(int(env))
+        except ValueError:
+            pass
+    settings = settings if settings is not None else load_settings()
+    try:
+        return _clamp_parallel(settings.get("max_parallel", PARALLEL_DEFAULT))
+    except (TypeError, ValueError):
+        return PARALLEL_DEFAULT
 
 
 def save_settings(updates) -> dict:
@@ -159,6 +199,15 @@ def save_settings(updates) -> dict:
         if len(folder) > 256 or any(ord(c) < 32 for c in folder):
             raise ValueError("invalid folder value")
         settings["drive_folder"] = folder
+    if "max_parallel" in updates:
+        try:
+            parallel = int(updates["max_parallel"])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"max_parallel must be an integer between {PARALLEL_MIN} "
+                f"and {PARALLEL_MAX}"
+            ) from None
+        settings["max_parallel"] = _clamp_parallel(parallel)
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")

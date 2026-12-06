@@ -649,6 +649,16 @@
                             <input type="text" id="driveFolderInput" placeholder="Folder name (e.g. AIO Downloads) or folder ID" autocomplete="off">
                             <div class="hint">A name is found — or created — in the active account's Drive. An ID is used as-is (checked first).</div>
                         </div>
+                        <div class="form-group">
+                            <label for="maxParallelSelect">Parallel Downloads</label>
+                            <select id="maxParallelSelect">
+                                <option value="1">1 at a time</option>
+                                <option value="2">2 at once</option>
+                                <option value="3">3 at once</option>
+                                <option value="4">4 at once</option>
+                            </select>
+                            <div class="hint">How many downloads run at the same time. Raising it applies right away; lowering it applies as running jobs finish.</div>
+                        </div>
                         <div class="actions">
                             <button type="button" id="saveSettingsBtn" class="btn secondary">Save Settings</button>
                         </div>
@@ -702,6 +712,7 @@
             driveFolderOverride: document.getElementById('driveFolderOverride'),
             driveAccountSelect: document.getElementById('driveAccountSelect'),
             driveFolderInput: document.getElementById('driveFolderInput'),
+            maxParallelSelect: document.getElementById('maxParallelSelect'),
             saveSettingsBtn: document.getElementById('saveSettingsBtn'),
             driveSettingsInfo: document.getElementById('driveSettingsInfo'),
             cookies: document.getElementById('cookies'),
@@ -1130,6 +1141,7 @@
                 }
                 els.driveAccountSelect.value = data.drive_account || '';
                 els.driveFolderInput.value = data.drive_folder || '';
+                if (els.maxParallelSelect) els.maxParallelSelect.value = String(data.effective_max_parallel || data.max_parallel || 2);
                 const dest = data.effective_account || (accounts.length === 1 ? accounts[0].name : '');
                 const folderLabel = data.drive_folder || data.env_folder_id || '';
                 els.driveSettingsInfo.textContent = accounts.length === 0
@@ -1149,11 +1161,12 @@
                     body: JSON.stringify({
                         drive_account: els.driveAccountSelect.value,
                         drive_folder: els.driveFolderInput.value.trim(),
+                        max_parallel: els.maxParallelSelect ? parseInt(els.maxParallelSelect.value, 10) : undefined,
                     }),
                 });
                 const data = await response.json().catch(() => ({}));
                 if (!response.ok) throw new Error(data.error || 'Save failed');
-                showToast('Drive settings saved', 'ok');
+                showToast('Settings saved', 'ok');
                 await loadSettings();
             } catch (error) {
                 showToast(`Error: ${error.message}`, 'err');

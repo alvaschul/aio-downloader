@@ -224,7 +224,8 @@ class DriveSettingsTests(unittest.TestCase):
     def test_settings_absent_falls_back_to_env_folder_id(self):
         self.assertFalse(drive_settings.settings_path().exists())
         self.assertEqual(drive_settings.load_settings(),
-                         {"drive_account": "", "drive_folder": ""})
+                         {"drive_account": "", "drive_folder": "",
+                          "max_parallel": 2})
         os.environ["GDRIVE_FOLDER_ID"] = "env-folder-id"
         service = FakeService("any")
         # env value is returned untouched, without touching the service
