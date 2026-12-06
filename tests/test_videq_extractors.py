@@ -159,17 +159,21 @@ class VideqStreamingTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as outdir:
                 ok, _msg = download_resolved(
                     "https://detik.watch/d/mlc5scgi93bg", outdir, "best",
-                    lambda pct, speed, err: calls.append((pct, speed, err)),
+                    lambda pct, speed, err, dl=None, total=None:
+                        calls.append((pct, speed, err, dl, total)),
                 )
         self.assertTrue(ok)
-        streamed = [pct for pct, _speed, _err in calls[:-1]]
+        streamed = [pct for pct, _speed, _err, _dl, _total in calls[:-1]]
         self.assertEqual(streamed, [0.0, 25.5, 50.0, 99.9])
-        self.assertIn("2.00MiB/s", [speed for _pct, speed, _err in calls])
-        self.assertEqual(calls[-1], (100.0, "downloaded", None))
+        self.assertIn("2.00MiB/s", [speed for _pct, speed, _err, _dl, _total in calls])
+        total_bytes = 100 * 1024 * 1024
+        self.assertEqual(calls[1][3], int(total_bytes * 25.5 / 100.0))
+        self.assertEqual(calls[1][4], total_bytes)
+        self.assertEqual(calls[-1], (100.0, "downloaded", None, total_bytes, total_bytes))
 
     @patch("extractors.sites._videq.resolve_video", return_value=_RESOLVED)
     def test_download_resolved_cancel_kills_process(self, _resolve):
-        def cancelling_cb(_pct, _speed, _err):
+        def cancelling_cb(_pct, _speed, _err, _dl=None, _total=None):
             raise InterruptedError("cancelled")
 
         script = (

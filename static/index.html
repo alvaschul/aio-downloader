@@ -601,6 +601,29 @@ input.svc-input{outline:none}
         return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
+    // Byte counts in yt-dlp's own style: 1024-based, one decimal, no space.
+    function fmtBytes(n) {
+        n = Number(n);
+        if (!isFinite(n) || n < 0) return '';
+        const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+        let u = 0;
+        while (n >= 1024 && u < units.length - 1) { n /= 1024; u++; }
+        return (u === 0 ? String(Math.round(n)) : n.toFixed(1)) + units[u];
+    }
+
+    // "9.4MiB of 927.6MiB" while the total is known, the downloaded amount
+    // alone when it isn't, the final size on a finished card.
+    function sizeLabel(job, finalOnly) {
+        const total = job.size_total != null ? Number(job.size_total) : null;
+        const got = job.size_downloaded != null ? Number(job.size_downloaded) : null;
+        if (finalOnly) {
+            if (total != null) return fmtBytes(total);
+            return got != null ? fmtBytes(got) : '';
+        }
+        if (total != null) return `${fmtBytes(got || 0)} of ${fmtBytes(total)}`;
+        return got != null ? fmtBytes(got) : '';
+    }
+
     // ----- Format key bank + raw selector (hidden #format select is the source of truth) -----
     function refreshFormatUI() {
         const v = els.format.value;
@@ -801,11 +824,17 @@ input.svc-input{outline:none}
             : s === 'error' ? 'meter red' : s === 'queued' ? 'meter idle' : 'meter';
 
         const tread = [];
-        if (s === 'running' && progress > 0) {
-            tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
+        if (s === 'running' && (progress > 0 || job.size_downloaded != null)) {
+            if (progress > 0) tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
             if (job.speed) tread.push(`<span>${escapeHtml(job.speed)}</span>`);
+            const sz = sizeLabel(job, false);
+            if (sz) tread.push(`<span>${sz}</span>`);
         }
-        if (s === 'done') tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
+        if (s === 'done') {
+            tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
+            const sz = sizeLabel(job, true);
+            if (sz) tread.push(`<span>${sz}</span>`);
+        }
         if (job.playlist_total) tread.push(`<span>ITEM ${job.playlist_item || 0} OF ${job.playlist_total}</span>`);
         if (job.message) {
             tread.push(s === 'error'

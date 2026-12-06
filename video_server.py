@@ -239,6 +239,8 @@ def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=N
         "extractor": extractor_key,
         "status": "queued",
         "progress": 0.0,
+        "size_downloaded": None,
+        "size_total": None,
         "message": "",
         "created_at": str(datetime.utcnow())
     }
@@ -248,16 +250,52 @@ def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=N
     TASK_QUEUE.put(jobid)
     return jobid
 
+_SIZE_UNIT_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
+_SIZE_VALUE_RE = r"([\d.]+)\s*(B|KiB|MiB|GiB|TiB)"
+
+
+def _size_value_to_bytes(num, unit):
+    """'927.65' + 'MiB' -> byte count (yt-dlp sizes are 1024-based)."""
+    try:
+        return int(float(num) * _SIZE_UNIT_BYTES[unit])
+    except (KeyError, ValueError):
+        return None
+
+
 def _parse_progress(line):
-    """Parse a yt-dlp progress line into (percent:float|None, speed:str|None)."""
+    """Parse a yt-dlp progress line.
+
+    Returns (percent, speed, downloaded_bytes, total_bytes); each element
+    is None when the line doesn't carry it. yt-dlp prints either
+    "[download]  12.3% of  927.65MiB at  407.74KiB/s" (percent + total -
+    downloaded is derived from the two) or "[download]  12.34MiB at
+    500.00KiB/s" (downloaded so far, total unknown). The aria2-style
+    "1.2MiB/9.3MiB(13%)" fragment form is recognised as well.
+    """
     import re
     m = re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
     pct = float(m.group(1)) if m else None
     speed = None
-    ms = re.search(r"at\s+([\d.]+\s*\w*/s)", line)
+    ms = re.search(r"at\s+([\d.]+\s*\w+/s)", line)
     if ms:
         speed = ms.group(1).strip()
-    return pct, speed
+    downloaded = None
+    total = None
+    mslash = re.search(_SIZE_VALUE_RE + r"\s*/\s*" + _SIZE_VALUE_RE, line)
+    if mslash:
+        downloaded = _size_value_to_bytes(mslash.group(1), mslash.group(2))
+        total = _size_value_to_bytes(mslash.group(3), mslash.group(4))
+    else:
+        mtotal = re.search(r"\bof\s+~?\s*" + _SIZE_VALUE_RE, line)
+        if mtotal:
+            total = _size_value_to_bytes(mtotal.group(1), mtotal.group(2))
+        if total is not None and pct is not None:
+            downloaded = int(total * pct / 100.0)
+        elif pct is None:
+            mlead = re.search(r"\[download\]\s+" + _SIZE_VALUE_RE, line)
+            if mlead:
+                downloaded = _size_value_to_bytes(mlead.group(1), mlead.group(2))
+    return pct, speed, downloaded, total
 
 
 def default_cookies_path():
@@ -384,11 +422,12 @@ def _stream_ytdlp(cmd, progress_cb=None, on_proc=None, on_item=None, label="yt-d
             m = _ITEM_RE.search(line)
             if m and on_item:
                 on_item(int(m.group(1)), int(m.group(2)))
-            pct, sp = _parse_progress(line)
-            if pct is not None:
-                speed = sp or speed
-                if progress_cb:
-                    progress_cb(pct, speed, line if "ERROR" in line else None)
+            pct, sp, downloaded, total = _parse_progress(line)
+            if sp:
+                speed = sp
+            if progress_cb and (pct is not None or downloaded is not None):
+                progress_cb(pct, speed, line if "ERROR" in line else None,
+                            downloaded, total)
             if "ERROR:" in line:
                 err_line = line
         proc.wait(timeout=600)
@@ -592,7 +631,7 @@ def process_job(jobid):
         save_jobs()
 
     # Progress callback updates the in-memory job live
-    def _cb(pct, speed, err):
+    def _cb(pct, speed, err, downloaded=None, total=None):
         with CANCEL_LOCK:
             ev = CANCEL_EVENTS.get(jobid)
             cancelled = jobid in CANCELLED
@@ -600,9 +639,14 @@ def process_job(jobid):
             raise InterruptedError("cancelled")
         with JOBS_LOCK:
             if jobid in JOBS:
-                JOBS[jobid]["progress"] = round(float(pct), 1)
+                if pct is not None:
+                    JOBS[jobid]["progress"] = round(float(pct), 1)
                 if speed:
                     JOBS[jobid]["speed"] = speed
+                if downloaded is not None:
+                    JOBS[jobid]["size_downloaded"] = int(downloaded)
+                if total is not None:
+                    JOBS[jobid]["size_total"] = int(total)
                 if err:
                     JOBS[jobid]["message"] = err[:200]
                 save_jobs()

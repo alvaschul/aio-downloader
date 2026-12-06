@@ -98,26 +98,54 @@ def resolve_video(url: str) -> Tuple[str, str, str]:
 
 _PROGRESS_PCT_RE = re.compile(r"([\d.]+)\s*%")
 _PROGRESS_SPEED_RE = re.compile(r"\bat\s+([\d.]+[A-Za-z]*/s)")
+_PROGRESS_TOTAL_RE = re.compile(r"\bof\s+~?\s*([\d.]+)\s*(B|KiB|MiB|GiB|TiB)")
+_PROGRESS_LEAD_RE = re.compile(r"\[download\]\s+([\d.]+)\s*(B|KiB|MiB|GiB|TiB)")
+_SIZE_UNIT_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
 
 
-def _parse_progress(line: str) -> Tuple[Optional[float], Optional[str]]:
-    """Parse a yt-dlp ``[download]`` line into (percent|None, speed|None).
+def _size_value_to_bytes(num: str, unit: str) -> Optional[int]:
+    """'927.65' + 'MiB' -> byte count (yt-dlp sizes are 1024-based)."""
+    try:
+        return int(float(num) * _SIZE_UNIT_BYTES[unit])
+    except (KeyError, ValueError):
+        return None
 
-    Kept local on purpose: video_server has its own parser, and importing it
-    from an extractor would be circular.
+
+def _parse_progress(line: str) -> Tuple[Optional[float], Optional[str], Optional[int], Optional[int]]:
+    """Parse a yt-dlp ``[download]`` line.
+
+    Returns (percent|None, speed|None, downloaded_bytes|None,
+    total_bytes|None), mirroring video_server's parser. Kept local on
+    purpose: importing the server's parser from an extractor would be
+    circular. Percent lines carry the total (downloaded is derived);
+    percent-less lines carry the downloaded-so-far size instead.
     """
-    if "[download]" not in line or "%" not in line:
-        return None, None
+    if "[download]" not in line:
+        return None, None, None, None
     pct_match = _PROGRESS_PCT_RE.search(line)
     pct = float(pct_match.group(1)) if pct_match else None
     speed_match = _PROGRESS_SPEED_RE.search(line)
-    return pct, (speed_match.group(1) if speed_match else None)
+    speed = speed_match.group(1) if speed_match else None
+    downloaded = None
+    total = None
+    total_match = _PROGRESS_TOTAL_RE.search(line)
+    if total_match:
+        total = _size_value_to_bytes(total_match.group(1), total_match.group(2))
+    if total is not None and pct is not None:
+        downloaded = int(total * pct / 100.0)
+    elif pct is None:
+        lead_match = _PROGRESS_LEAD_RE.search(line)
+        if lead_match:
+            downloaded = _size_value_to_bytes(lead_match.group(1), lead_match.group(2))
+    return pct, speed, downloaded, total
 
 
 def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
     """Run yt-dlp streaming its output, forwarding progress to progress_cb.
 
-    Returns ``(returncode, last_line, timed_out)``.  A watchdog thread
+    Returns ``(returncode, last_line, timed_out, last_downloaded,
+    last_total)`` — the last two are the final size figures seen, for the
+    caller's completion callback.  A watchdog thread
     enforces the overall timeout even if yt-dlp goes silent.  InterruptedError
     from progress_cb (the server's cancel signal) propagates to the caller
     after the process has been killed.
@@ -139,6 +167,8 @@ def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
 
     threading.Thread(target=_watchdog, daemon=True).start()
     last_line = ""
+    last_downloaded = None
+    last_total = None
     try:
         for line in proc.stdout:
             line = line.strip()
@@ -146,16 +176,20 @@ def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
                 continue
             last_line = line
             if progress_cb:
-                pct, speed = _parse_progress(line)
-                if pct is not None:
-                    progress_cb(pct, speed, None)
+                pct, speed, downloaded, total = _parse_progress(line)
+                if downloaded is not None:
+                    last_downloaded = downloaded
+                if total is not None:
+                    last_total = total
+                if pct is not None or downloaded is not None:
+                    progress_cb(pct, speed, None, downloaded, total)
         proc.wait()
     except InterruptedError:
         proc.kill()
         proc.wait()
         raise
     timed_out = proc.returncode != 0 and time.monotonic() >= deadline
-    return proc.returncode, last_line, timed_out
+    return proc.returncode, last_line, timed_out, last_downloaded, last_total
 
 
 def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None) -> Tuple[bool, str]:
@@ -179,7 +213,7 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
             "--referer", referer, direct_url,
         ]
         try:
-            returncode, tail, timed_out = _run_ytdlp_streaming(
+            returncode, tail, timed_out, _dl, last_total = _run_ytdlp_streaming(
                 command, progress_cb, timeout=900
             )
         except InterruptedError:
@@ -189,7 +223,7 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
         if returncode != 0:
             return False, (tail or "yt-dlp failed")[:240]
         if progress_cb:
-            progress_cb(100.0, "downloaded", None)
+            progress_cb(100.0, "downloaded", None, last_total, last_total)
         return True, f"downloaded {stem}"
     except InterruptedError:
         raise
