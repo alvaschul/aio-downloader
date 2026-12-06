@@ -4,7 +4,8 @@ AIO Downloader - server and CLI
 Features:
 - Extensible extractor plugin system for site-specific handling
 - yt-dlp downloads (via Python API or subprocess) with resume/retries
-- Format presets: best, 1080p, 720p, 480p, audio (MP3)
+- Format presets: best, 1080p, 720p, 480p, audio (MP3), plus per-site
+  quality rules (settings.json "site_rules") when no format is chosen
 - Parallel download queue: a worker pool (settings "max_parallel",
   default 2, 1..4) with strictly per-job cancellation
 - Playlist support with an item cap, per-item failure isolation and a
@@ -111,6 +112,7 @@ def drive_settings_view():
         "accounts": [],
         "max_parallel": 2,
         "effective_max_parallel": 2,
+        "site_rules": {},
     }
     if not DRIVE_SETTINGS_AVAILABLE:
         return view
@@ -122,6 +124,7 @@ def drive_settings_view():
     view["env_folder_id"] = os.environ.get("GDRIVE_FOLDER_ID", "")
     view["max_parallel"] = settings.get("max_parallel", 2)
     view["effective_max_parallel"] = _drive_settings.effective_max_parallel(settings)
+    view["site_rules"] = settings.get("site_rules", {})
     return view
 
 # Platform layer (Termux vs Linux paths) — falls back to the historical
@@ -201,8 +204,11 @@ def load_jobs():
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
-def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None):
+def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None):
     jobid = str(uuid.uuid4())
+
+    # Format resolution: explicit choice > site rule for the host > default.
+    resolved_fmt, fmt_source = resolve_job_format(url, fmt)
 
     # Detect extractor
     extractor_key = "generic"
@@ -218,7 +224,10 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
     job = {
         "id": jobid,
         "url": url,
-        "format": fmt or "best",
+        "format": resolved_fmt,
+        "format_requested": (fmt or "").strip() or None,
+        "format_source": fmt_source,
+        "format_label": f"{resolved_fmt} ({fmt_source})",
         "use_aria2": bool(use_aria2),
         "cookies": str(cookies_path) if cookies_path else None,
         "cf_clearance": cf_clearance or None,
@@ -285,6 +294,45 @@ def resolve_format(fmt):
         selector, extra = FORMAT_PRESETS[key]
         return selector, list(extra)
     return fmt or "best", []
+
+
+# Bare yt-dlp atoms that are valid selectors but not friendly presets.
+_RAW_FORMAT_ATOMS = {"worst", "bestvideo", "bestaudio", "worstvideo", "worstaudio"}
+
+
+def _is_acceptable_rule_value(value):
+    """Site-rule values must be a preset name, a known bare yt-dlp atom,
+    or something that clearly looks like a raw selector (brackets, +, /,
+    , or *). Anything else is almost certainly a typo'd preset name."""
+    if not isinstance(value, str):
+        return False
+    v = value.strip()
+    if not v:
+        return False
+    if v.lower() in FORMAT_PRESETS or v.lower() in _RAW_FORMAT_ATOMS:
+        return True
+    return any(c in v for c in "[]()+/,*")
+
+
+def resolve_job_format(url, explicit_fmt=None):
+    """Pick a job's format: explicit per-job choice wins, then the
+    site rule for the URL's host, then the global default ('best').
+
+    Returns (format_value, source) where source is 'explicit',
+    'site rule: <host>', or 'default' — shown on the job so the user can
+    see WHY a format was chosen.
+    """
+    explicit = (explicit_fmt or "").strip()
+    if explicit:
+        return explicit, "explicit"
+    if DRIVE_SETTINGS_AVAILABLE:
+        try:
+            value, host = _drive_settings.match_site_rule(url)
+            if value:
+                return value, f"site rule: {host}"
+        except Exception:
+            pass
+    return "best", "default"
 
 
 def _ytdlp_common_args(cookies_path=None, playlist_cap=None):
@@ -735,7 +783,8 @@ if FLASK_AVAILABLE:
     @app.route("/api/download", methods=["POST"])
     def api_download():
         use_aria2 = request.form.get("use_aria2", "false").lower() in ("1", "true", "yes", "on")
-        fmt = request.form.get("format", "best")
+        # Empty/missing format = no explicit choice: site rules apply.
+        fmt = (request.form.get("format") or "").strip() or None
         url = request.form.get("url")
         cf_clearance = request.form.get("cf_clearance")
         try:
@@ -793,6 +842,22 @@ if FLASK_AVAILABLE:
             updates["drive_folder"] = data.get("drive_folder", request.form.get("drive_folder", ""))
         if "max_parallel" in data or "max_parallel" in request.form:
             updates["max_parallel"] = data.get("max_parallel", request.form.get("max_parallel", ""))
+        if "site_rules" in data or "site_rules" in request.form:
+            raw_rules = data.get("site_rules")
+            if raw_rules is None and "site_rules" in request.form:
+                try:
+                    raw_rules = json.loads(request.form.get("site_rules") or "{}")
+                except (TypeError, ValueError):
+                    return jsonify({"error": "site_rules must be a JSON object"}), 400
+            if isinstance(raw_rules, dict):
+                for host, value in raw_rules.items():
+                    if not _is_acceptable_rule_value(value):
+                        return jsonify({
+                            "error": f"site rule for {host!r}: {value!r} is not a "
+                                     "known preset (best, 1080p, 720p, 480p, audio) "
+                                     "or a raw yt-dlp format selector"
+                        }), 400
+            updates["site_rules"] = raw_rules
         if not updates:
             return jsonify({"error": "nothing to update"}), 400
         try:
@@ -822,8 +887,11 @@ if FLASK_AVAILABLE:
             job = JOBS.get(jobid)
             if not job:
                 return jsonify({"error": "job not found"}), 404
-            # enqueue a fresh job with same parameters
-            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"))
+            # enqueue a fresh job with same parameters; re-run format
+            # resolution from the ORIGINAL request (jobs saved before
+            # format_requested existed fall back to their resolved format)
+            orig_fmt = job.get("format_requested") if "format_requested" in job else job.get("format")
+            newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"))
             return jsonify({"new_job_id": newjid})
 
     @app.route("/api/cancel/<jobid>", methods=["POST"])
@@ -959,7 +1027,7 @@ def cli_main():
     parser.add_argument("--serve", action="store_true", help="Run web UI")
     parser.add_argument("--port", type=int, default=8080, help="Port for web UI")
     parser.add_argument("--download", nargs="+", help="Download URL (CLI mode)")
-    parser.add_argument("--format", default="best", help="Format preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp format selector")
+    parser.add_argument("--format", default=None, help="Format preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp format selector. Default: the site rule for the URL's host if one is set, else best")
     parser.add_argument("--playlist-cap", type=int, default=None, help="For playlist URLs: download at most N items, skip failures per item, and skip items already in the download archive")
     parser.add_argument("--use-aria2", action="store_true", help="Use aria2 RPC (requires aria2c running with RPC)")
     parser.add_argument("--cookies", help="Path to cookies.txt file")

@@ -18,6 +18,7 @@ All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ oth
 - **Live Stream Support**: Download live streams from supported platforms
 - **Playlist Support**: Batch download playlists with an item cap (`--playlist-cap N`); one bad item doesn't kill the batch, and a download archive makes re-runs skip completed items
 - **Parallel Downloads**: A worker pool runs several downloads at once (`max_parallel` setting, default 2, up to 4); cancelling one job kills only that job's process — the others keep going
+- **Per-Site Quality Rules**: Set a default format per site in settings (e.g. YouTube → `720p`, TikTok → `best`); it applies whenever you don't pick a format for a download
 - **Site Detection**: Automatic extractor detection with `/api/detect` endpoint
 - **Extractor API**: Query `/api/extractors` to see all supported sites
 
@@ -194,9 +195,11 @@ vidget status <JOB_ID>
 ### Generic Fallback (1000+ sites via yt-dlp)
 Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Spotify, SoundCloud, and many more...
 
-## Parallel Downloads
+## Parallel Downloads & Per-Site Quality Rules
 
-It lives in the same local `settings.json` as the Drive settings, and is editable in the web UI's **Drive Settings** card, via `GET`/`POST /api/settings`, or by editing `settings.json` directly.
+Both live in the same local `settings.json` as the Drive settings, and both are editable in the web UI's **Drive Settings** card (account, folder, parallel count, and site rules are saved together), via `GET`/`POST /api/settings`, or by editing `settings.json` directly.
+
+### Parallel downloads
 
 Downloads run on a small worker pool instead of one at a time:
 
@@ -208,6 +211,19 @@ Downloads run on a small worker pool instead of one at a time:
 - Raising the value takes effect immediately; lowering it takes effect as running jobs finish (no download is ever interrupted by a settings change).
 - Cancellation stays strictly per job: each job's yt-dlp process is tracked by job id, so cancelling one download terminates only its own process — parallel jobs continue untouched. A playlist still counts as one job.
 - The post-download Drive upload phase is serialized across jobs, and each output file is claimed by exactly one job, so parallel jobs sharing an output folder can't upload (or delete) each other's files.
+
+### Per-site quality rules
+
+`site_rules` maps a hostname to a format — a preset name (`best`, `1080p`, `720p`, `480p`, `audio`) or a raw yt-dlp format selector:
+
+```json
+{"site_rules": {"youtube.com": "720p", "youtu.be": "720p", "tiktok.com": "best"}}
+```
+
+- Matching is by host suffix on DNS labels: a `tiktok.com` rule covers `www.tiktok.com` and `vt.tiktok.com` (but not `nottiktok.com`); the longest matching rule wins. Keys are normalized — pasting a full URL or `www.` prefix works.
+- Resolution order for every job (web UI, API, and CLI all share it): **a format you picked for that download** → **the site rule** → **the default (`best`)**. In the web UI, the Format dropdown's *Auto* option means "no explicit pick", so rules apply.
+- Each job records why its format was chosen — `format_label`, e.g. `720p (site rule: youtube.com)`, `1080p (explicit)`, `best (default)` — shown on the job card and in `/api/jobs`.
+- Saving rules through the API validates values: a preset name or a value that clearly looks like a raw selector is accepted; anything else (e.g. the typo `720`) is rejected with `400`.
 
 ## Google Drive Auto-Upload
 
@@ -343,7 +359,7 @@ Enqueue a video download.
 **Request (Form data):**
 ```
 url: https://example.com/video
-format: best            # preset (best|1080p|720p|480p|audio) or raw yt-dlp selector
+format: best            # preset (best|1080p|720p|480p|audio) or raw yt-dlp selector; omit/empty = site rule or default
 playlist_cap: 10        # optional: max playlist items
 gdrive_folder: Trips    # optional: Drive folder name or ID, overrides Drive settings
 use_aria2: false
@@ -359,7 +375,7 @@ cookies_file: (optional file)
 Show this machine's Drive settings: the saved `drive_account` / `drive_folder`, the effective account, and the accounts present on disk (`name`, `email` when known, `active`). Token contents are never returned.
 
 #### POST `/api/settings`
-Update local settings (JSON or form): `drive_account` (must be an account present on this machine, or empty for auto), `drive_folder` (folder name or ID), `max_parallel` (worker-pool size, clamped 1–4). Invalid values return `400`.
+Update local settings (JSON or form): `drive_account` (must be an account present on this machine, or empty for auto), `drive_folder` (folder name or ID), `max_parallel` (worker-pool size, clamped 1–4), and/or `site_rules` (object mapping hostnames to presets or raw selectors). Invalid values return `400`.
 
 #### GET `/api/jobs`
 List all download jobs.

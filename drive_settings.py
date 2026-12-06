@@ -18,13 +18,15 @@ Google account locally; tokens live only on that machine, in:
 settings.json holds only non-secret preferences:
 
     {"drive_account": "<name or ''>", "drive_folder": "<name, id, or ''>",
-     "max_parallel": 2}
+     "max_parallel": 2, "site_rules": {"youtube.com": "720p"}}
 
 An empty drive_account means "auto": when exactly one account exists on
 this machine it is used; with several, the user must pick one.
 
 max_parallel is how many downloads the worker pool runs at once
-(1..4, default 2; $AIO_MAX_PARALLEL overrides it).
+(1..4, default 2; $AIO_MAX_PARALLEL overrides it). site_rules maps a
+hostname to a format preset (or raw yt-dlp selector) applied to jobs
+whose URL host matches — see match_site_rule().
 """
 import json
 import os
@@ -51,6 +53,7 @@ DEFAULT_SETTINGS = {
     "drive_account": "",
     "drive_folder": "",
     "max_parallel": PARALLEL_DEFAULT,
+    "site_rules": {},
 }
 
 
@@ -141,11 +144,44 @@ def _clamp_parallel(value) -> int:
     return max(PARALLEL_MIN, min(PARALLEL_MAX, int(value)))
 
 
+def _validate_rule_value(value) -> str:
+    value = (value or "").strip() if isinstance(value, str) else ""
+    if not value or len(value) > 512 or any(ord(c) < 32 for c in value):
+        raise ValueError("invalid site-rule format value")
+    return value
+
+
+_HOST_LABEL = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+_HOST_RE = re.compile(rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})+$")
+
+
+def normalize_rule_host(raw) -> str:
+    """Canonical site-rule key from user input: a bare lowercase hostname.
+
+    Accepts 'YouTube.com', 'www.youtube.com', or a pasted URL; returns
+    'youtube.com'. Raises ValueError for anything that is not a plausible
+    hostname — rule keys become match targets, so keep them strict.
+    """
+    host = (raw or "").strip().lower()
+    if "://" in host:
+        host = host.split("://", 1)[1]
+    host = host.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0]
+    host = host.split(":", 1)[0].rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    if not _HOST_RE.match(host):
+        raise ValueError(
+            f"invalid site-rule host {raw!r}: use a hostname like 'youtube.com'"
+        )
+    return host
+
+
 def load_settings() -> dict:
     settings = {
         "drive_account": "",
         "drive_folder": "",
         "max_parallel": PARALLEL_DEFAULT,
+        "site_rules": {},
     }
     try:
         data = json.loads(settings_path().read_text())
@@ -162,6 +198,15 @@ def load_settings() -> dict:
             settings["max_parallel"] = _clamp_parallel(raw_parallel)
         elif isinstance(raw_parallel, str) and raw_parallel.strip().isdigit():
             settings["max_parallel"] = _clamp_parallel(int(raw_parallel.strip()))
+        raw_rules = data.get("site_rules")
+        if isinstance(raw_rules, dict):
+            rules = {}
+            for host, value in raw_rules.items():
+                try:
+                    rules[normalize_rule_host(host)] = _validate_rule_value(value)
+                except ValueError:
+                    continue  # a hand-edited bad rule is skipped, not fatal
+            settings["site_rules"] = rules
     return settings
 
 
@@ -178,6 +223,32 @@ def effective_max_parallel(settings=None) -> int:
         return _clamp_parallel(settings.get("max_parallel", PARALLEL_DEFAULT))
     except (TypeError, ValueError):
         return PARALLEL_DEFAULT
+
+
+def match_site_rule(url, settings=None):
+    """(format_value, matched_host) for *url* from settings' site_rules.
+
+    Host matching is by suffix on DNS labels: a 'tiktok.com' rule matches
+    'www.tiktok.com' and 'vt.tiktok.com' but not 'nottiktok.com'. The
+    longest matching rule wins. Returns (None, None) when nothing matches.
+    """
+    settings = settings if settings is not None else load_settings()
+    rules = settings.get("site_rules") or {}
+    if not rules or not url:
+        return None, None
+    candidate = url if "://" in url else "https://" + url
+    try:
+        from urllib.parse import urlparse
+
+        host = (urlparse(candidate).hostname or "").lower()
+    except Exception:
+        return None, None
+    if not host:
+        return None, None
+    for key in sorted(rules, key=len, reverse=True):
+        if host == key or host.endswith("." + key):
+            return rules[key], key
+    return None, None
 
 
 def save_settings(updates) -> dict:
@@ -208,6 +279,16 @@ def save_settings(updates) -> dict:
                 f"and {PARALLEL_MAX}"
             ) from None
         settings["max_parallel"] = _clamp_parallel(parallel)
+    if "site_rules" in updates:
+        raw_rules = updates["site_rules"]
+        if not isinstance(raw_rules, dict):
+            raise ValueError(
+                "site_rules must be an object mapping hostnames to formats"
+            )
+        rules = {}
+        for host, value in raw_rules.items():
+            rules[normalize_rule_host(host)] = _validate_rule_value(value)
+        settings["site_rules"] = rules
     path = settings_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".json.tmp")

@@ -579,6 +579,7 @@
                             <div class="form-group">
                                 <label for="format">Format</label>
                                 <select id="format" name="format">
+                                    <option value="" selected>Auto — site rule or Best</option>
                                     <option value="best">Best Quality</option>
                                     <option value="1080p">1080p</option>
                                     <option value="720p">720p</option>
@@ -659,6 +660,21 @@
                             </select>
                             <div class="hint">How many downloads run at the same time. Raising it applies right away; lowering it applies as running jobs finish.</div>
                         </div>
+                        <div class="form-group">
+                            <label>Site Rules — format per site</label>
+                            <div id="siteRulesList"></div>
+                            <div class="actions" style="margin-top:8px;">
+                                <button type="button" id="addRuleBtn" class="btn secondary">+ Add Rule</button>
+                            </div>
+                            <datalist id="presetList">
+                                <option value="best"></option>
+                                <option value="1080p"></option>
+                                <option value="720p"></option>
+                                <option value="480p"></option>
+                                <option value="audio"></option>
+                            </datalist>
+                            <div class="hint">When a download's site matches a rule, that format is used — unless you picked a format yourself for that download. Values: a preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp selector.</div>
+                        </div>
                         <div class="actions">
                             <button type="button" id="saveSettingsBtn" class="btn secondary">Save Settings</button>
                         </div>
@@ -713,6 +729,8 @@
             driveAccountSelect: document.getElementById('driveAccountSelect'),
             driveFolderInput: document.getElementById('driveFolderInput'),
             maxParallelSelect: document.getElementById('maxParallelSelect'),
+            siteRulesList: document.getElementById('siteRulesList'),
+            addRuleBtn: document.getElementById('addRuleBtn'),
             saveSettingsBtn: document.getElementById('saveSettingsBtn'),
             driveSettingsInfo: document.getElementById('driveSettingsInfo'),
             cookies: document.getElementById('cookies'),
@@ -919,6 +937,7 @@
                 <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
                 ${showProg ? `<div class="job-meta" style="color:#ffd166;font-weight:700;">⏬ ${progress.toFixed(0)}%${job.speed ? ' · ' + escapeHtml(job.speed) : ''}</div>` : ''}
                 ${job.playlist_total ? `<div class="job-meta">📃 Item ${job.playlist_item || 0} of ${job.playlist_total}</div>` : ''}
+                ${job.format_label ? `<div class="job-meta">🎞 ${escapeHtml(job.format_label)}</div>` : ''}
                 ${job.gdrive_dest && (job.gdrive_dest.account || job.gdrive_dest.folder) ? `<div class="job-meta">☁️ Drive: ${escapeHtml(job.gdrive_dest.account || '—')}${job.gdrive_dest.folder ? ' → ' + escapeHtml(job.gdrive_dest.folder) : ''}</div>` : ''}
                 ${job.gdrive && job.gdrive.link ? `<div class="job-meta">☁️ Uploaded: <a href="${escapeHtml(job.gdrive.link)}" target="_blank" rel="noopener" style="color:var(--accent);">open in Drive</a>${job.gdrive.count ? ` (${job.gdrive.count} files)` : ''}</div>` : ''}
                 ${job.gdrive_error ? `<div class="job-meta" style="color:var(--err);">☁️ Upload failed: ${escapeHtml(job.gdrive_error)}</div>` : ''}
@@ -1121,7 +1140,38 @@
         ['dragleave','drop'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.remove('drop-hint'); }));
         els.url.addEventListener('drop', (e) => { const t = e.dataTransfer.getData('text'); if (t) feedLinks(t); });
 
-        // ----- Drive settings -----
+        // ----- Settings (Drive, parallel downloads, site rules) -----
+        function addRuleRow(host = '', value = '') {
+            if (!els.siteRulesList) return;
+            const row = document.createElement('div');
+            row.className = 'input-row site-rule-row';
+            row.style.marginBottom = '8px';
+            row.innerHTML = `
+                <input type="text" class="rule-host" placeholder="youtube.com" value="${escapeHtml(host)}" autocomplete="off">
+                <input type="text" class="rule-value" placeholder="720p" list="presetList" value="${escapeHtml(value)}" autocomplete="off">
+                <button type="button" class="icon-btn rule-remove" aria-label="Remove rule" title="Remove rule">✕</button>`;
+            row.querySelector('.rule-remove').addEventListener('click', () => row.remove());
+            els.siteRulesList.appendChild(row);
+        }
+
+        function renderSiteRules(rules) {
+            if (!els.siteRulesList) return;
+            els.siteRulesList.innerHTML = '';
+            for (const [host, value] of Object.entries(rules || {})) addRuleRow(host, value);
+        }
+
+        function collectSiteRules() {
+            const rules = {};
+            if (!els.siteRulesList) return rules;
+            els.siteRulesList.querySelectorAll('.site-rule-row').forEach(row => {
+                const host = row.querySelector('.rule-host').value.trim();
+                const value = row.querySelector('.rule-value').value.trim();
+                if (host && value) rules[host] = value;
+            });
+            return rules;
+        }
+        if (els.addRuleBtn) els.addRuleBtn.addEventListener('click', () => addRuleRow());
+
         async function loadSettings() {
             if (!els.driveAccountSelect) return;
             try {
@@ -1142,6 +1192,7 @@
                 els.driveAccountSelect.value = data.drive_account || '';
                 els.driveFolderInput.value = data.drive_folder || '';
                 if (els.maxParallelSelect) els.maxParallelSelect.value = String(data.effective_max_parallel || data.max_parallel || 2);
+                renderSiteRules(data.site_rules || {});
                 const dest = data.effective_account || (accounts.length === 1 ? accounts[0].name : '');
                 const folderLabel = data.drive_folder || data.env_folder_id || '';
                 els.driveSettingsInfo.textContent = accounts.length === 0
@@ -1162,6 +1213,7 @@
                         drive_account: els.driveAccountSelect.value,
                         drive_folder: els.driveFolderInput.value.trim(),
                         max_parallel: els.maxParallelSelect ? parseInt(els.maxParallelSelect.value, 10) : undefined,
+                        site_rules: collectSiteRules(),
                     }),
                 });
                 const data = await response.json().catch(() => ({}));
