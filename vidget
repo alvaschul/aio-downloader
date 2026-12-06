@@ -1,28 +1,62 @@
-#!/bin/bash
-# Linux wrapper for the AIO Downloader vidget command
-TOOLS_DIR="${HOME}/aio-downloader"
-export PATH="$TOOLS_DIR:$PATH"
+#!/usr/bin/env bash
+# AIO Downloader CLI wrapper — works on Termux and Linux.
+# The wrapper needs the CODE directory (where video_server.py lives);
+# state (jobs/cookies/downloads) is resolved by video_server.py itself
+# via $AIO_DOWNLOADER_DIR / the platform layer, so the two may differ.
+SELF_DIR="$(cd "$(dirname "$0")" 2>/dev/null && pwd)"
+CODE_DIR=""
+for cand in "${SELF_DIR:-}" "${AIO_DOWNLOADER_DIR:-}" "${HOME}/aio-downloader"; do
+    if [ -n "$cand" ] && [ -f "$cand/video_server.py" ]; then
+        CODE_DIR="$cand"
+        break
+    fi
+done
+CODE_DIR="${CODE_DIR:-${HOME}/aio-downloader}"
+export PATH="$CODE_DIR:$PATH"
 
-case "$1" in
+# Prefer a virtualenv (created by the Linux installer) when present;
+# Termux uses the system python3 as before.
+PY="python3"
+for cand in "$CODE_DIR/.venv/bin/python" "${AIO_DOWNLOADER_DIR:-}/.venv/bin/python"; do
+    if [ -x "$cand" ]; then
+        PY="$cand"
+        break
+    fi
+done
+
+case "${1:-}" in
     serve)
-        exec python3 "$TOOLS_DIR/video_server.py" --serve --port "${2:-9090}"
+        shift
+        # Accept the legacy bare-number form: vidget serve 9090
+        if [ "${1:-}" != "" ] && [ "${1#*[!0-9]}" = "" ]; then
+            set -- --port "$1"
+        fi
+        # Default to port 9090 (the historical vidget default) unless the
+        # caller passed --port themselves.
+        case " $* " in
+            *" --port "*) ;;
+            *) set -- --port 9090 "$@" ;;
+        esac
+        exec "$PY" "$CODE_DIR/video_server.py" --serve "$@"
         ;;
     download)
-        exec python3 "$TOOLS_DIR/video_server.py" --download "${@:2}"
+        shift
+        exec "$PY" "$CODE_DIR/video_server.py" --download "$@"
         ;;
     status)
-        exec python3 "$TOOLS_DIR/video_server.py" --status "$2"
+        exec "$PY" "$CODE_DIR/video_server.py" --status "$2"
         ;;
     list-extractors)
-        exec python3 "$TOOLS_DIR/video_server.py" --list-extractors
+        exec "$PY" "$CODE_DIR/video_server.py" --list-extractors
         ;;
     detect)
-        exec python3 "$TOOLS_DIR/video_server.py" --detect "$2"
+        exec "$PY" "$CODE_DIR/video_server.py" --detect "$2"
         ;;
     *)
         echo "Usage: vidget {serve|download|status|list-extractors|detect} [args...]"
         echo "  serve [--port N]    Start web UI (default port 9090)"
-        echo "  download <url>      Download from URL"
+        echo "  download <url> [--format best|1080p|720p|480p|audio] [--use-aria2]"
+        echo "                   [--cookies /path/to/cookies.txt] [--playlist-cap N]"
         echo "  status <job_id>     Check job status"
         echo "  list-extractors     List available extractors"
         echo "  detect <url>        Detect extractor for URL"

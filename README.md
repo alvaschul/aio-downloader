@@ -3,27 +3,38 @@
 All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ other sites — with optional aria2 acceleration and a small web UI. Downloads are pushed to Google Drive when finished.
 
 ## Features
+- **Cross-Platform**: Runs on Termux (Android) and Linux with the same codebase — platform differences live in one small layer (`aio_platform.py` + the shell scripts)
 - **Extensible Extractor System**: Plugin-based architecture for site-specific extraction
 - **Multi-Site Support**: Built-in extractors for YouTube, Instagram, TikTok, Twitch, Twitter/X, Streamrizz, Kpopping, Pinterest and fallback for 1000+ other sites
 - **Photo Gallery Support**: Downloads image galleries (kpopping albums, Pinterest image pins), not just video
-- **Google Drive Auto-Upload**: Finished downloads are pushed to a Drive folder (images AND videos, multi-file batches); local copies are deleted only after a confirmed upload
+- **Format Presets**: `best`, `1080p`, `720p`, `480p`, `audio` (MP3) in the CLI and web UI — raw yt-dlp format selectors still work too
+- **Robust Downloads**: Resume (`--continue`), retries and parallel fragments on every yt-dlp download; optional aria2 acceleration
+- **Google Drive Auto-Upload**: Finished downloads are pushed to a Drive folder (images AND videos, multi-file batches) with post-upload size verification; local copies are deleted only after a confirmed upload
 - **CLI wrapper (vidget)**: Command-line interface for quick downloads
 - **Flask web UI**: Enqueue downloads and upload cookies.txt via browser
 - **aria2 RPC integration**: Optional aria2 acceleration using aria2p
-- **Cookie Support**: Per-site authentication for protected content
+- **Cookie Support**: Per-site authentication for protected content, plus a configured default cookies file (see below)
 - **Smart Format Selection**: Site-specific format defaults and auto-selection
 - **Live Stream Support**: Download live streams from supported platforms
-- **Playlist Support**: Batch download playlists where supported
+- **Playlist Support**: Batch download playlists with an item cap (`--playlist-cap N`); one bad item doesn't kill the batch, and a download archive makes re-runs skip completed items
 - **Site Detection**: Automatic extractor detection with `/api/detect` endpoint
 - **Extractor API**: Query `/api/extractors` to see all supported sites
 
-## Prerequisites
-- Termux on Android
-- Termux storage permission: run `termux-setup-storage` once
+## Platforms
+
+| | Termux (Android) | Linux (Debian/Ubuntu) |
+|---|---|---|
+| Package manager | `pkg` | `apt` (via sudo when needed) |
+| System packages | python, ffmpeg, aria2, git, clang, make | python3 + venv, ffmpeg, aria2, git, nodejs |
+| Python deps | system pip | virtualenv at `.venv/` in the tools dir |
+| Download dir (aria2) | `~/storage/shared/Download` (after `termux-setup-storage`) | `~/Downloads` if it exists, else `<tools dir>/downloads` |
+| Tools dir | `~/aio-downloader` | the checkout directory (any location) |
+
+Both platforms honor the same overrides: `AIO_DOWNLOADER_DIR` (tools dir) and `VIDEO_OUTPUT_DIR` (download/output dir).
 
 ## Quick Install
 
-The easiest way to install is using git clone:
+The easiest way to install is using git clone (same on Termux and Linux — the installer detects the platform):
 
 ```bash
 # Clone the repository
@@ -35,11 +46,18 @@ bash installer.sh
 ```
 
 The installer will:
-- ✅ Update system packages
-- ✅ Install dependencies (python, ffmpeg, aria2, git, build tools)
-- ✅ Install Python requirements (Flask, yt-dlp, aria2p)
+- ✅ Detect the platform (Termux vs Linux) and use the right package manager
+- ✅ Install system dependencies (see the platform matrix above)
+- ✅ Install Python requirements (Flask, yt-dlp, aria2p) — into a `.venv` on Linux
 - ✅ Make scripts executable
 - ✅ Add tools directory to PATH
+
+**Termux only:** run `termux-setup-storage` once afterwards so downloads can land in the shared Download folder.
+
+**Linux notes:**
+- The installer uses `sudo` for apt only when a package is actually missing, and never for pip (everything Python goes into the checkout's `.venv`, which `vidget` picks up automatically).
+- On a headless server, run everything from the checkout: `bash ~/aio-downloader/run.sh start` — state (jobs, cookies, downloads) stays inside the checkout unless you set `AIO_DOWNLOADER_DIR` / `VIDEO_OUTPUT_DIR`.
+- Google Drive upload is optional and needs extra Python packages: `.venv/bin/pip install google-api-python-client google-auth-oauthlib` (see the Drive section below).
 
 ## Alternative Manual Install
 
@@ -66,7 +84,7 @@ git clone https://github.com/alvaschul/aio-downloader.git ~/aio-downloader && cd
 # After installation, verify everything works:
 
 ```bash
-# Allow storage access (one-time)
+# Termux only: allow storage access (one-time)
 termux-setup-storage
 
 # Check installed extractors
@@ -75,6 +93,8 @@ python3 video_server.py --list-extractors
 # Start everything with one command
 bash ~/aio-downloader/run.sh start
 ```
+
+(On Linux, use `.venv/bin/python video_server.py --list-extractors` if you run it directly — or just use `vidget`, which finds the venv itself.)
 
 Then open http://localhost:9090 in your browser!
 
@@ -123,10 +143,21 @@ python3 video_server.py --detect "https://youtube.com/watch?v=..."
 vidget download "https://example.com/video"
 ```
 
-**Download with specific format:**
+**Download with a format preset:**
+```bash
+vidget download "https://youtube.com/watch?v=..." --format 720p
+vidget download "https://youtube.com/watch?v=..." --format audio   # MP3 audio only
+```
+Presets: `best`, `1080p`, `720p`, `480p`, `audio`. Anything else is passed to yt-dlp as a raw format selector:
 ```bash
 vidget download "https://youtube.com/watch?v=..." --format "bestvideo+bestaudio/best"
 ```
+
+**Download a playlist (first 10 items, resilient to bad items):**
+```bash
+vidget download "https://youtube.com/playlist?list=..." --playlist-cap 10
+```
+With a cap set, a failing item no longer aborts the batch, and completed items are recorded in `download-archive.txt` in the tools dir — re-running the same command skips them. The web UI has the same option ("Playlist Limit") and shows "Item X of Y" progress on the job card.
 
 **Use aria2 RPC for faster downloads:**
 ```bash
@@ -137,6 +168,8 @@ vidget download "https://example.com/video" --use-aria2
 ```bash
 vidget download "https://instagram.com/p/..." --cookies /path/to/cookies.txt
 ```
+
+**Default cookies (no flag needed):** put a cookies.txt at `<tools dir>/cookies/cookies.txt`, or point `AIO_COOKIES_FILE=/path/to/cookies.txt` at one — every download then uses it unless a per-job file is given. This is also the fix for YouTube's "Sign in to confirm you're not a bot" wall: export cookies from a logged-in browser session, and make sure `node` is installed — when node is present the engine automatically passes `--js-runtimes node` to yt-dlp (the combination verified to clear the wall).
 
 **Get job status:**
 ```bash
@@ -171,12 +204,15 @@ GDRIVE_CLIENT_SECRET=/path/to/client_secret.json  # default: .runtime/client_sec
 GDRIVE_OAUTH_PORT=8765                         # loopback OAuth callback port for SSH forwarding
 GDRIVE_MAX_FILE_SIZE_MB=5120                   # default: 5 GiB safety limit
 GDRIVE_DELETE_LOCAL=false                      # retain local downloads unless explicitly enabled
+GDRIVE_RESUMABLE=false                         # "1" = chunked resumable uploads (default off: simple uploads; resumable was seen to hang on one VPS — enable on hosts where it behaves)
 ```
+
+Every upload is verified: after uploading, the size Drive reports is compared with the local file, and a mismatch is reported as an error (the local file is kept). The name-based idempotency check also compares sizes — a same-name Drive file with a different size is treated as a collision and reported, not silently linked.
 
 One-time headless OAuth setup:
 
 1. Create a Google OAuth Desktop-app client and place its downloaded client-secret JSON at `.runtime/client_secret.json` (mode 600), or set `GDRIVE_CLIENT_SECRET` to a private path.
-2. Set `GDRIVE_FOLDER_ID` to the destination folder ID and export the variables before starting `run_shared.sh`.
+2. Set `GDRIVE_FOLDER_ID` to the destination folder ID and export the variables before starting `run.sh`.
 3. Forward the callback port from a trusted workstation: `ssh -N -L 8765:127.0.0.1:8765 user@vps`.
 4. Trigger the first download. Open the printed Google authorization URL in a browser, approve access, and let the loopback callback complete. The token is then stored at `.runtime/google_token.json` (mode 600).
 
@@ -195,6 +231,9 @@ Every successful job is automatically uploaded to the configured Drive folder:
 The refactored engine uses an extensible extractor architecture:
 
 ```
+aio_platform.py       - Termux/Linux detection + tools-dir resolution
+video_server.py       - Flask server, job queue, CLI (vidget target)
+gdrive_upload.py      - Google Drive auto-upload (verified, idempotent)
 extractors/
   __init__.py         - Package exports
   base.py             - BaseExtractor abstract class
@@ -263,7 +302,8 @@ Enqueue a video download.
 **Request (Form data):**
 ```
 url: https://example.com/video
-format: best
+format: best            # preset (best|1080p|720p|480p|audio) or raw yt-dlp selector
+playlist_cap: 10        # optional: max playlist items
 use_aria2: false
 cookies_file: (optional file)
 ```

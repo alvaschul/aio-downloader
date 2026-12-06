@@ -1,12 +1,16 @@
-#!/data/data/com.termux/files/usr/bin/env python3
+#!/usr/bin/env python3
 """
 AIO Downloader - server and CLI
 Features:
 - Extensible extractor plugin system for site-specific handling
-- yt-dlp downloads (via Python API or subprocess)
+- yt-dlp downloads (via Python API or subprocess) with resume/retries
+- Format presets: best, 1080p, 720p, 480p, audio (MP3)
+- Playlist support with an item cap, per-item failure isolation and a
+  download archive so re-runs skip completed items
 - aria2 integration via aria2p RPC (extract direct URLs via yt-dlp then add to aria2)
-- cookies.txt support (upload or path)
+- cookies.txt support (per-job upload/path, or a configured default)
 - simple Flask web UI with AJAX polling
+Runs on Termux (Android) and Linux — see aio_platform.py.
 """
 import os
 import sys
@@ -66,15 +70,29 @@ except Exception as e:
     GDRIVE_AVAILABLE = False
     logger.warning(f"gdrive_upload not available: {e}")
 
+# Platform layer (Termux vs Linux paths) — falls back to the historical
+# ~/aio-downloader default if the module is somehow unavailable.
+try:
+    from aio_platform import is_termux, tools_dir as _platform_tools_dir
+    IS_TERMUX = is_termux()
+except Exception:
+    IS_TERMUX = False
+    _platform_tools_dir = None
+
 HOME = Path.home()
 # Allow non-Termux/shared deployments to select writable locations without
 # changing the default Termux layout.
-TOOLS_DIR = Path(os.environ.get("AIO_DOWNLOADER_DIR", str(HOME / "aio-downloader")))
+if _platform_tools_dir is not None:
+    TOOLS_DIR = _platform_tools_dir()
+else:
+    TOOLS_DIR = Path(os.environ.get("AIO_DOWNLOADER_DIR", str(HOME / "aio-downloader")))
 OUT_DIR = Path(os.environ.get("VIDEO_OUTPUT_DIR", str(TOOLS_DIR / "downloads")))
 GDRIVE_DELETE_LOCAL = os.environ.get("GDRIVE_DELETE_LOCAL", "false").lower() in ("1", "true", "yes", "on")
 COOKIES_DIR = TOOLS_DIR / "cookies"
 JOBS_FILE = TOOLS_DIR / "jobs.json"
 STATIC_DIR = TOOLS_DIR / "static"
+# yt-dlp download archive: playlist re-runs skip items already completed.
+ARCHIVE_FILE = TOOLS_DIR / "download-archive.txt"
 
 TOOLS_DIR.mkdir(parents=True, exist_ok=True)
 COOKIES_DIR.mkdir(parents=True, exist_ok=True)
@@ -121,7 +139,7 @@ def load_jobs():
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
-def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None):
+def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None):
     jobid = str(uuid.uuid4())
     
     # Detect extractor
@@ -142,6 +160,7 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
         "use_aria2": bool(use_aria2),
         "cookies": str(cookies_path) if cookies_path else None,
         "cf_clearance": cf_clearance or None,
+        "playlist_cap": int(playlist_cap) if playlist_cap else None,
         "outdir": str(outdir or OUT_DIR),
         "extractor": extractor_key,
         "status": "queued",
@@ -167,22 +186,91 @@ def _parse_progress(line):
     return pct, speed
 
 
-def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None):
-    outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
+def default_cookies_path():
+    """Configured default cookies.txt, if any.
+
+    Resolution order: $AIO_COOKIES_FILE, then cookies/cookies.txt inside
+    the tools dir, then cookies.txt in the tools dir. A per-job cookies
+    file always wins over this default. Returns a str path or None.
+    """
+    env = os.environ.get("AIO_COOKIES_FILE")
+    if env and Path(env).expanduser().exists():
+        return str(Path(env).expanduser())
+    for cand in (COOKIES_DIR / "cookies.txt", TOOLS_DIR / "cookies.txt"):
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+# Friendly format presets -> (yt-dlp format selector, extra CLI args).
+# Anything not listed here is passed through as a raw yt-dlp selector,
+# which keeps every previously accepted --format value working.
+FORMAT_PRESETS = {
+    "best": ("best", []),
+    "1080p": ("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best", []),
+    "720p": ("bestvideo[height<=720]+bestaudio/best[height<=720]/best", []),
+    "480p": ("bestvideo[height<=480]+bestaudio/best[height<=480]/best", []),
+    "audio": ("bestaudio/best", ["--extract-audio", "--audio-format", "mp3"]),
+}
+
+
+def resolve_format(fmt):
+    """Map a preset name to (selector, extra_args); pass raw selectors through."""
+    key = (fmt or "best").strip().lower()
+    if key in FORMAT_PRESETS:
+        selector, extra = FORMAT_PRESETS[key]
+        return selector, list(extra)
+    return fmt or "best", []
+
+
+def _ytdlp_common_args(cookies_path=None, playlist_cap=None):
+    """Shared robustness args for every yt-dlp subprocess download.
+
+    - resume (--continue) + generous retries for flaky networks
+    - parallel fragment downloads
+    - cookies: the per-job file, else the configured default
+    - --js-runtimes node when node is installed (verified fix for
+      YouTube's "confirm you're not a bot" wall, Nov 2026)
+    - playlist mode (only when a cap is set): stop after N items, keep
+      going past per-item failures, and record completed items in the
+      download archive so re-runs skip them
+    """
+    args = ["--socket-timeout", "30", "--continue",
+            "--retries", "10", "--fragment-retries", "10",
+            "--concurrent-fragments", "4"]
+    cookies = cookies_path or default_cookies_path()
+    if cookies:
+        args += ["--cookies", str(cookies)]
+    if which("node"):
+        args += ["--js-runtimes", "node"]
+    if playlist_cap:
+        args += ["--playlist-end", str(int(playlist_cap)),
+                 "--ignore-errors",
+                 "--download-archive", str(ARCHIVE_FILE)]
+    return args
+
+
+_ITEM_RE = re.compile(r"Downloading item (\d+) of (\d+)")
+
+
+def _stream_ytdlp(cmd, progress_cb=None, on_proc=None, on_item=None, label="yt-dlp"):
+    """Run a yt-dlp subprocess, streaming progress/item callbacks."""
     import subprocess
-    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30"]
-    if cookies_path:
-        cmd += ["--cookies", str(cookies_path)]
-    cmd += [url]
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)
-        if on_proc:
-            on_proc(proc)
-        speed = None
-        err_line = None
+    except Exception as e:
+        return False, f"{label} failed to start: {e}"
+    if on_proc:
+        on_proc(proc)
+    speed = None
+    err_line = None
+    try:
         for line in proc.stdout:
             line = line.strip()
+            m = _ITEM_RE.search(line)
+            if m and on_item:
+                on_item(int(m.group(1)), int(m.group(2)))
             pct, sp = _parse_progress(line)
             if pct is not None:
                 speed = sp or speed
@@ -191,47 +279,42 @@ def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None, o
             if "ERROR:" in line:
                 err_line = line
         proc.wait(timeout=600)
-        if proc.returncode != 0:
-            return False, f"yt-dlp failed: {(err_line or 'see logs')[:200]}"
-        return True, "Downloaded"
     except subprocess.TimeoutExpired:
-        return False, "yt-dlp download timed out after 10 minutes"
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return False, f"{label} download timed out after 10 minutes"
     except Exception as e:
-        return False, f"yt-dlp failed: {e}"
+        return False, f"{label} failed: {e}"
+    if proc.returncode != 0:
+        return False, f"{label} failed: {(err_line or 'see logs')[:200]}"
+    return True, "Downloaded"
 
 
-def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None):
+def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None, on_item=None, playlist_cap=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
-    import subprocess
-    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best", "--socket-timeout", "30",
+    selector, extra = resolve_format(fmt)
+    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", selector]
+    cmd += _ytdlp_common_args(cookies_path, playlist_cap)
+    cmd += extra
+    cmd += [url]
+    ok, msg = _stream_ytdlp(cmd, progress_cb, on_proc, on_item, label="yt-dlp")
+    return ok, msg
+
+
+def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None, on_item=None, playlist_cap=None):
+    outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
+    selector, extra = resolve_format(fmt)
+    cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", selector,
            "--external-downloader", "aria2c", "--external-downloader-args", "-x 4 -s 4 -k 1M"]
-    if cookies_path:
-        cmd += ["--cookies", str(cookies_path)]
+    cmd += _ytdlp_common_args(cookies_path, playlist_cap)
+    cmd += extra
     cmd += [url]
-    try:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1)
-        if on_proc:
-            on_proc(proc)
-        speed = None
-        err_line = None
-        for line in proc.stdout:
-            line = line.strip()
-            pct, sp = _parse_progress(line)
-            if pct is not None:
-                speed = sp or speed
-                if progress_cb:
-                    progress_cb(pct, speed, line if "ERROR" in line else None)
-            if "ERROR:" in line:
-                err_line = line
-        proc.wait(timeout=600)
-        if proc.returncode != 0:
-            return False, f"aria2c download failed: {(err_line or 'see logs')[:200]}"
-        return True, "Downloaded via aria2c"
-    except subprocess.TimeoutExpired:
-        return False, "aria2c download timed out after 10 minutes"
-    except Exception as e:
-        return False, f"aria2c download failed: {e}"
+    ok, msg = _stream_ytdlp(cmd, progress_cb, on_proc, on_item, label="aria2c")
+    if ok:
+        msg = "Downloaded via aria2c"
+    return ok, msg
 
 def maybe_upload(jobid):
     """After a successful download, auto-upload the output file(s) to the
@@ -336,7 +419,8 @@ def process_job(jobid):
     url = job.get("url")
     fmt = job.get("format", "best")
     use_aria2 = job.get("use_aria2", False)
-    cookies = job.get("cookies")
+    cookies = job.get("cookies") or default_cookies_path()
+    playlist_cap = job.get("playlist_cap")
     cf_clearance = job.get("cf_clearance")
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -364,6 +448,14 @@ def process_job(jobid):
                     JOBS[jobid]["message"] = err[:200]
                 save_jobs()
 
+    # Playlist progress: yt-dlp announces "Downloading item X of Y" per entry
+    def _item_cb(current, total):
+        with JOBS_LOCK:
+            if jobid in JOBS:
+                JOBS[jobid]["playlist_item"] = current
+                JOBS[jobid]["playlist_total"] = total
+                save_jobs()
+
     # Route any registered site extractor (except generic fallback) through its
     # own download() — e.g. streamrizz (custom HLS resolver) or playmogo (reports
     # unsupported with a truthful reason instead of a raw yt-dlp 403).
@@ -372,7 +464,8 @@ def process_job(jobid):
         try:
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name != "generic":
-                success, message = extractor.download(url, str(outdir), fmt, cookies, progress_cb=_cb, cf_clearance=cf_clearance)
+                fmt_selector, _fmt_extra = resolve_format(fmt)
+                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance)
                 with CANCEL_LOCK:
                     CANCEL_EVENTS.pop(jobid, None)
                     ACTIVE_PROCS.pop(jobid, None)
@@ -411,9 +504,9 @@ def process_job(jobid):
             with CANCEL_LOCK:
                 ACTIVE_PROCS[jobid] = proc
         if use_aria2:
-            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register)
+            success, message = run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register, on_item=_item_cb, playlist_cap=playlist_cap)
         else:
-            success, message = run_yt_dlp_download(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register)
+            success, message = run_yt_dlp_download(url, outdir, fmt, cookies, progress_cb=_cb, on_proc=_register, on_item=_item_cb, playlist_cap=playlist_cap)
     except InterruptedError:
         with CANCEL_LOCK:
             CANCEL_EVENTS.pop(jobid, None)
@@ -508,6 +601,10 @@ if FLASK_AVAILABLE:
         fmt = request.form.get("format", "best")
         url = request.form.get("url")
         cf_clearance = request.form.get("cf_clearance")
+        try:
+            playlist_cap = int(request.form.get("playlist_cap") or 0) or None
+        except (TypeError, ValueError):
+            playlist_cap = None
         urls_field = request.form.get("urls")
         if url:
             urls = [url]
@@ -535,7 +632,7 @@ if FLASK_AVAILABLE:
 
         job_ids = []
         for u in urls:
-            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance))
+            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap))
 
         if len(job_ids) == 1:
             return jsonify({"job_id": job_ids[0]})
@@ -561,7 +658,7 @@ if FLASK_AVAILABLE:
             if not job:
                 return jsonify({"error": "job not found"}), 404
             # enqueue a fresh job with same parameters
-            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"))
+            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"))
             return jsonify({"new_job_id": newjid})
 
     @app.route("/api/cancel/<jobid>", methods=["POST"])
@@ -697,7 +794,8 @@ def cli_main():
     parser.add_argument("--serve", action="store_true", help="Run web UI")
     parser.add_argument("--port", type=int, default=8080, help="Port for web UI")
     parser.add_argument("--download", nargs="+", help="Download URL (CLI mode)")
-    parser.add_argument("--format", default="best", help="Format for yt-dlp")
+    parser.add_argument("--format", default="best", help="Format preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp format selector")
+    parser.add_argument("--playlist-cap", type=int, default=None, help="For playlist URLs: download at most N items, skip failures per item, and skip items already in the download archive")
     parser.add_argument("--use-aria2", action="store_true", help="Use aria2 RPC (requires aria2c running with RPC)")
     parser.add_argument("--cookies", help="Path to cookies.txt file")
     parser.add_argument("--status", help="Query status for job id")
@@ -714,7 +812,7 @@ def cli_main():
         app.run(host="0.0.0.0", port=args.port, threaded=True)
     elif args.download:
         url = " ".join(args.download)
-        jid = enqueue_download(url, fmt=args.format, use_aria2=args.use_aria2, cookies_path=args.cookies, outdir=OUT_DIR)
+        jid = enqueue_download(url, fmt=args.format, use_aria2=args.use_aria2, cookies_path=args.cookies, outdir=OUT_DIR, playlist_cap=args.playlist_cap)
         print("Enqueued job:", jid)
         # Wait for completion (optional)
         print("Waiting for job to finish (polling)...")

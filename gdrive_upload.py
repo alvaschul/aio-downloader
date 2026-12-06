@@ -5,9 +5,15 @@ from the environment (or a .env-style export) — nothing private is hardcoded:
 
     GDRIVE_FOLDER_ID   - destination folder id (required for uploads)
     GOOGLE_TOKEN_PATH  - path to the OAuth token JSON
-                         (default: /root/.hermes/google_token.json)
+                         (default: <tools dir>/.runtime/google_token.json)
+    GDRIVE_CLIENT_SECRET - path to the OAuth client-secret JSON
+                         (default: <tools dir>/.runtime/client_secret.json)
+    GDRIVE_RESUMABLE   - "1" to use resumable (chunked) uploads instead of
+                         the default simple upload (see upload_file)
 
-Idempotent: skips files already present in the target folder.
+Idempotent: skips files already present in the target folder — but only
+when the remote size matches the local size. Every upload is verified:
+the size Drive reports afterwards must equal the local file size.
 """
 import os
 import sys
@@ -31,6 +37,11 @@ CLIENT_SECRET_PATH = os.environ.get(
 )
 OAUTH_PORT = int(os.environ.get("GDRIVE_OAUTH_PORT", "8765"))
 MAX_FILE_BYTES = int(os.environ.get("GDRIVE_MAX_FILE_SIZE_MB", "5120")) * 1024 * 1024
+# Simple upload is the default: resumable uploads were observed to hang in
+# next_chunk() on the original VPS. Opt in with GDRIVE_RESUMABLE=1 on hosts
+# where chunked uploads behave (e.g. a local Linux machine).
+RESUMABLE_UPLOAD = os.environ.get("GDRIVE_RESUMABLE", "").lower() in ("1", "true", "yes", "on")
+UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 MEDIA_EXTENSIONS = frozenset(
     ".mp4 .mkv .webm .mov .avi .jpg .jpeg .png .webp .gif".split()
 )
@@ -71,24 +82,43 @@ def upload_file(service, path, folder_id=None):
     if size > MAX_FILE_BYTES:
         limit_mb = MAX_FILE_BYTES // (1024 * 1024)
         raise ValueError(f"file exceeds GDRIVE_MAX_FILE_SIZE_MB ({limit_mb} MB)")
-    # idempotent: skip if a file with this name already exists in the target folder
+    # idempotent: skip if a file with this name already exists in the target
+    # folder — but only when it is really the same file (size match). A
+    # same-name file with a different size is a collision, not a duplicate:
+    # refuse rather than silently linking the wrong file.
     q = f"name = '{name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
     if folder_id:
         q += f" and '{folder_id}' in parents"
-    existing = service.files().list(q=q, fields="files(id,name)", pageSize=1).execute()
+    existing = service.files().list(q=q, fields="files(id,name,size)", pageSize=1).execute()
     if existing.get("files"):
+        remote = existing["files"][0]
+        remote_size = remote.get("size")
+        if remote_size is not None and int(remote_size) != size:
+            raise ValueError(
+                f"Drive already has a different file named '{name}' "
+                f"({remote_size} bytes vs local {size}) — refusing to skip"
+            )
         print(f"  SKIP (already uploaded): {name}")
-        return existing["files"][0]
+        return remote
 
     meta = {"name": name}
     if folder_id:
         meta["parents"] = [folder_id]
-    # Simple upload (no resumable) — avoids the next_chunk() hang on this VPS.
-    # Drive allows simple uploads up to 5GB; our files are well under that.
-    media = MediaFileUpload(path, resumable=False)
+    # Simple upload by default (no resumable) — avoids the next_chunk() hang
+    # seen on the original VPS. Drive allows simple uploads up to 5GB; our
+    # files are well under that. GDRIVE_RESUMABLE=1 switches to chunked
+    # resumable uploads, which can resume an interrupted transfer.
+    media = MediaFileUpload(path, resumable=RESUMABLE_UPLOAD, chunksize=UPLOAD_CHUNK_BYTES)
     r = service.files().create(
         body=meta, media_body=media, fields="id, name, webViewLink, size"
     ).execute()
+    # Verify: the size Drive stored must match the local file exactly.
+    stored_size = r.get("size")
+    if stored_size is not None and int(stored_size) != size:
+        raise ValueError(
+            f"upload size mismatch for '{name}': local {size} bytes, "
+            f"Drive stored {stored_size} bytes"
+        )
     return r
 
 

@@ -580,10 +580,20 @@
                                 <label for="format">Format</label>
                                 <select id="format" name="format">
                                     <option value="best">Best Quality</option>
-                                    <option value="bestvideo+bestaudio/best">Best Video + Audio</option>
-                                    <option value="bestaudio">Audio Only</option>
+                                    <option value="1080p">1080p</option>
+                                    <option value="720p">720p</option>
+                                    <option value="480p">480p</option>
+                                    <option value="audio">Audio Only (MP3)</option>
+                                    <option value="bestvideo+bestaudio/best">Best Video + Audio (raw)</option>
+                                    <option value="bestaudio">Audio Stream Only (no convert)</option>
                                     <option value="worst">Lowest Quality</option>
                                 </select>
+                            </div>
+
+                            <div class="form-group">
+                                <label for="playlistCap">Playlist Limit <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional)</span></label>
+                                <input type="number" id="playlistCap" name="playlist_cap" min="1" step="1" placeholder="e.g. 10">
+                                <div class="hint">For playlist URLs: download at most this many items. A failing item won't stop the rest, and items already downloaded are skipped on re-runs.</div>
                             </div>
 
                             <div class="form-group">
@@ -664,6 +674,7 @@
         const els = {
             url: document.getElementById('url'),
             format: document.getElementById('format'),
+            playlistCap: document.getElementById('playlistCap'),
             cookies: document.getElementById('cookies'),
             cfClearance: document.getElementById('cfClearance'),
             useAria2: document.getElementById('useAria2'),
@@ -723,6 +734,7 @@
             const formData = new FormData();
             formData.append('url', url);
             formData.append('format', els.format.value);
+            if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
             formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
             if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
             if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
@@ -751,6 +763,7 @@
             const formData = new FormData();
             formData.append('urls', raw);
             formData.append('format', els.format.value);
+            if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
             formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
             if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
             if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
@@ -863,6 +876,7 @@
                 <div class="job-url" title="${escapeHtml(job.url || '')}">${truncateUrl(job.url || '')}</div>
                 <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
                 ${showProg ? `<div class="job-meta" style="color:#ffd166;font-weight:700;">⏬ ${progress.toFixed(0)}%${job.speed ? ' · ' + escapeHtml(job.speed) : ''}</div>` : ''}
+                ${job.playlist_total ? `<div class="job-meta">📃 Item ${job.playlist_item || 0} of ${job.playlist_total}</div>` : ''}
                 ${job.message ? `<div class="job-meta">${escapeHtml(job.message)}</div>` : ''}
                 <div class="job-actions">${jobActionsHtml(job)}</div>
             `;
