@@ -176,8 +176,9 @@ CANCEL_LOCK = threading.Lock()
 # Parallel workers share the output dir, so the post-download upload phase
 # is serialized and each output file is claimed by exactly one job —
 # otherwise two jobs finishing together could both try to upload (or
-# delete) the same new file. CLAIMED_FILES holds resolved paths already
-# taken by some job's upload pass.
+# delete) the same new file. CLAIMED_FILES holds resolved paths taken by
+# an upload pass that is still in flight; a pass releases its claims when
+# it ends, so a later job producing the same path uploads it normally.
 UPLOAD_LOCK = threading.Lock()
 CLAIMED_FILES = set()
 
@@ -476,7 +477,8 @@ def maybe_upload(jobid):
                     # before_files was introduced.
                     continue
                 candidates.append((mtime, fp))
-    except Exception:
+    except Exception as e:
+        logger.warning(f"Auto-upload for job {jobid}: could not scan {outdir}: {e}")
         return
     if not candidates:
         return
@@ -491,52 +493,78 @@ def maybe_upload(jobid):
             if key not in CLAIMED_FILES:
                 CLAIMED_FILES.add(key)
                 claimed_now.append(fp)
+    total_candidates = len(candidates)
     candidates = [(m, fp) for (m, fp) in candidates if fp in claimed_now]
     if not candidates:
+        # Every candidate is claimed by another job's in-flight upload
+        # pass. That pass owns the upload — but never skip silently:
+        # leave a trace in the log and on this job's record.
+        logger.warning(
+            f"Auto-upload for job {jobid}: skipped — all "
+            f"{total_candidates} candidate file(s) already claimed by "
+            "another job's upload pass"
+        )
+        with JOBS_LOCK:
+            j = JOBS.get(jobid)
+            if j:
+                j["gdrive_note"] = (
+                    "Upload skipped: output file(s) already claimed by "
+                    "another job's in-flight upload pass"
+                )
+                save_jobs()
         return
-    uploaded = []   # [{id, name, link}]
-    errors = []
-    deleted_local = False
-    completed = [target for _, target in candidates]
-    job_folder = job.get("gdrive_folder")
-    with JOBS_LOCK:
-        j = JOBS.get(jobid)
-        if j:
-            j["gdrive_dest"] = drive_dest_label(job_folder)
-            save_jobs()
-    uploaded, errors = _gdrive_mod.upload_completed_files(
-        completed,
-        uploader=lambda p: _gdrive_mod.upload_to_nagato(p, folder=job_folder),
-    )
-    if GDRIVE_DELETE_LOCAL:
+    try:
+        uploaded = []   # [{id, name, link}]
+        errors = []
+        deleted_local = False
+        completed = [target for _, target in candidates]
+        job_folder = job.get("gdrive_folder")
+        with JOBS_LOCK:
+            j = JOBS.get(jobid)
+            if j:
+                j["gdrive_dest"] = drive_dest_label(job_folder)
+                save_jobs()
+        uploaded, errors = _gdrive_mod.upload_completed_files(
+            completed,
+            uploader=lambda p: _gdrive_mod.upload_to_nagato(p, folder=job_folder),
+        )
+        if GDRIVE_DELETE_LOCAL:
+            for item in uploaded:
+                target = Path(item["path"])
+                try:
+                    os.remove(target)
+                    deleted_local = True
+                except Exception as de:
+                    logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
         for item in uploaded:
-            target = Path(item["path"])
-            try:
-                os.remove(target)
-                deleted_local = True
-            except Exception as de:
-                logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
-    for item in uploaded:
-        logger.info(f"Auto-upload {item['name']}: OK")
-    for error in errors:
-        logger.info(f"Auto-upload FAIL {error}")
-    with JOBS_LOCK:
-        j = JOBS.get(jobid)
-        if j:
-            if uploaded:
-                if len(uploaded) == 1:
-                    j["gdrive"] = uploaded[0]
-                else:
-                    # batch: keep first link top-level for simple UI use
-                    j["gdrive"] = {
-                        "count": len(uploaded),
-                        "link": uploaded[0].get("link"),
-                        "items": uploaded,
-                    }
-                j["local_deleted"] = deleted_local
-            if errors:
-                j["gdrive_error"] = "; ".join(errors)[:200]
-            save_jobs()
+            logger.info(f"Auto-upload {item['name']}: OK")
+        for error in errors:
+            logger.info(f"Auto-upload FAIL {error}")
+        with JOBS_LOCK:
+            j = JOBS.get(jobid)
+            if j:
+                if uploaded:
+                    if len(uploaded) == 1:
+                        j["gdrive"] = uploaded[0]
+                    else:
+                        # batch: keep first link top-level for simple UI use
+                        j["gdrive"] = {
+                            "count": len(uploaded),
+                            "link": uploaded[0].get("link"),
+                            "items": uploaded,
+                        }
+                    j["local_deleted"] = deleted_local
+                if errors:
+                    j["gdrive_error"] = "; ".join(errors)[:200]
+                save_jobs()
+    finally:
+        # Claims exist only to stop two CONCURRENT passes taking the same
+        # file. Release this pass's claims however it ended — success,
+        # upload errors, or an exception — so the next job that produces
+        # the same output path gets its own upload pass.
+        with JOBS_LOCK:
+            for fp in claimed_now:
+                CLAIMED_FILES.discard(str(fp))
 
 def process_job(jobid):
     with JOBS_LOCK:
