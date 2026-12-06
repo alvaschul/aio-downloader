@@ -9,7 +9,7 @@ All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ oth
 - **Photo Gallery Support**: Downloads image galleries (kpopping albums, Pinterest image pins), not just video
 - **Format Presets**: `best`, `1080p`, `720p`, `480p`, `audio` (MP3) in the CLI and web UI — raw yt-dlp format selectors still work too
 - **Robust Downloads**: Resume (`--continue`), retries and parallel fragments on every yt-dlp download; optional aria2 acceleration
-- **Google Drive Auto-Upload**: Finished downloads are pushed to a Drive folder (images AND videos, multi-file batches) with post-upload size verification; local copies are deleted only after a confirmed upload
+- **Google Drive Auto-Upload**: Finished downloads are pushed to a Drive folder (images AND videos, multi-file batches) with post-upload size verification; local copies are deleted only after a confirmed upload. **Which account and which folder is a per-machine setting** (web UI, API, or CLI) — each install signs in with its own Google account; no credentials ship with the repo
 - **CLI wrapper (vidget)**: Command-line interface for quick downloads
 - **Flask web UI**: Enqueue downloads and upload cookies.txt via browser
 - **aria2 RPC integration**: Optional aria2 acceleration using aria2p
@@ -195,11 +195,42 @@ Including: Vimeo, Facebook, Dailymotion, Reddit, Bilibili, Niconico, Spotify, So
 
 ## Google Drive Auto-Upload
 
-Configure via environment variables (nothing private lives in the repo):
+**Your Drive token never leaves your machine and is never committed.** A fresh clone contains zero accounts and zero credentials — every install signs in with its *own* Google account, locally, and the token is stored only in the state/tools dir (covered by `.gitignore`: `.runtime/`, `gdrive-accounts/`, `settings.json`).
+
+### Which account, which folder — Drive settings
+
+Uploads resolve their destination from local settings (`settings.json` in the tools/state dir — the checkout by default, or `$AIO_DOWNLOADER_DIR`):
+
+- **Account**: named token files in `gdrive-accounts/<name>.json` in the state dir. If exactly one account exists on the machine it is used automatically; with several, pick the active one. A token that already exists on the machine at the historical path (`.runtime/google_token.json`, or `$GOOGLE_TOKEN_PATH`) is offered as the account named `local` — it is just another local account, not a shipped default.
+- **Folder**: the settings value is either a folder **name** (found in the active account's Drive, or created if missing) or a folder **ID** (validated against Drive before use — a bad ID is a clear error, not a silent upload elsewhere).
+
+Change them in the web UI (**Drive Settings** card: account dropdown + default folder + Save), via the API (`GET`/`POST /api/settings`), or from the CLI:
 
 ```bash
-GDRIVE_FOLDER_ID=your_drive_folder_id   # destination folder (empty = auto-upload off)
-GOOGLE_TOKEN_PATH=/path/to/oauth_token.json   # default: .runtime/google_token.json under the tools dir
+vidget drive accounts                 # list accounts on this machine (* = active)
+vidget drive add-account work         # sign in and save a new account (see below)
+vidget drive set-account work         # choose the active account
+vidget drive set-folder "AIO Downloads"   # default folder by name…
+vidget drive set-folder 1AbC…xyz          # …or by folder ID
+vidget drive settings                 # show effective settings
+vidget drive upload --folder "Trips" --account work video.mp4   # one-off overrides
+```
+
+Per-download overrides win over settings: the web UI's "Drive Folder" field, the `gdrive_folder` field of `POST /api/download`, or `vidget download <url> --folder <name-or-id>`. Job cards show the effective destination (`☁️ Drive: account → folder`).
+
+### Adding a Drive account (one-time, per machine)
+
+1. Create a Google OAuth **Desktop-app** client in your own Google Cloud project and place its downloaded client-secret JSON at `.runtime/client_secret.json` in the state dir (mode 600), or point `GDRIVE_CLIENT_SECRET` at a private path.
+2. Run `vidget drive add-account <name>` (or `python3 gdrive_upload.py add-account <name>`). It runs the standard Google consent flow on loopback port `8765` — on a headless host, forward it first: `ssh -N -L 8765:127.0.0.1:8765 user@host`, then open the printed URL in your browser and approve.
+3. The token is saved to `gdrive-accounts/<name>.json` (mode 600) on that machine only. Pick it as active with `vidget drive set-account <name>` or in the web UI.
+
+Manual alternative: if you already have an authorized-user token JSON from this same OAuth flow, copy it to `gdrive-accounts/<name>.json` yourself — it will show up in the account list.
+
+### Environment variables (still honored)
+
+```bash
+GDRIVE_FOLDER_ID=your_drive_folder_id   # fallback destination (an ID) when no settings folder is set
+GOOGLE_TOKEN_PATH=/path/to/oauth_token.json   # location of the "local" account token; default: .runtime/google_token.json under the tools dir
 GDRIVE_CLIENT_SECRET=/path/to/client_secret.json  # default: .runtime/client_secret.json under the tools dir
 GDRIVE_OAUTH_PORT=8765                         # loopback OAuth callback port for SSH forwarding
 GDRIVE_MAX_FILE_SIZE_MB=5120                   # default: 5 GiB safety limit
@@ -209,14 +240,7 @@ GDRIVE_RESUMABLE=false                         # "1" = chunked resumable uploads
 
 Every upload is verified: after uploading, the size Drive reports is compared with the local file, and a mismatch is reported as an error (the local file is kept). The name-based idempotency check also compares sizes — a same-name Drive file with a different size is treated as a collision and reported, not silently linked.
 
-One-time headless OAuth setup:
-
-1. Create a Google OAuth Desktop-app client and place its downloaded client-secret JSON at `.runtime/client_secret.json` (mode 600), or set `GDRIVE_CLIENT_SECRET` to a private path.
-2. Set `GDRIVE_FOLDER_ID` to the destination folder ID and export the variables before starting `run.sh`.
-3. Forward the callback port from a trusted workstation: `ssh -N -L 8765:127.0.0.1:8765 user@vps`.
-4. Trigger the first download. Open the printed Google authorization URL in a browser, approve access, and let the loopback callback complete. The token is then stored at `.runtime/google_token.json` (mode 600).
-
-After that one-time authorization, each successful download uploads automatically when `GDRIVE_FOLDER_ID` is set. Upload failures never delete local files. Files are limited to 5 GiB by default, matching Drive's simple-upload limit; lower the limit with `GDRIVE_MAX_FILE_SIZE_MB` if desired.
+After the one-time authorization, each successful download uploads automatically when a destination folder is configured (settings or `GDRIVE_FOLDER_ID`). Upload failures never delete local files. Files are limited to 5 GiB by default, matching Drive's simple-upload limit; lower the limit with `GDRIVE_MAX_FILE_SIZE_MB` if desired.
 
 Every successful job is automatically uploaded to the configured Drive folder:
 
@@ -232,8 +256,9 @@ The refactored engine uses an extensible extractor architecture:
 
 ```
 aio_platform.py       - Termux/Linux detection + tools-dir resolution
+drive_settings.py     - Local Drive settings: accounts + default folder (state dir only)
 video_server.py       - Flask server, job queue, CLI (vidget target)
-gdrive_upload.py      - Google Drive auto-upload (verified, idempotent)
+gdrive_upload.py      - Google Drive upload (verified, idempotent, account/folder aware)
 extractors/
   __init__.py         - Package exports
   base.py             - BaseExtractor abstract class
@@ -304,6 +329,7 @@ Enqueue a video download.
 url: https://example.com/video
 format: best            # preset (best|1080p|720p|480p|audio) or raw yt-dlp selector
 playlist_cap: 10        # optional: max playlist items
+gdrive_folder: Trips    # optional: Drive folder name or ID, overrides Drive settings
 use_aria2: false
 cookies_file: (optional file)
 ```
@@ -312,6 +338,12 @@ cookies_file: (optional file)
 ```json
 {"job_id": "abc-123-def"}
 ```
+
+#### GET `/api/settings`
+Show this machine's Drive settings: the saved `drive_account` / `drive_folder`, the effective account, and the accounts present on disk (`name`, `email` when known, `active`). Token contents are never returned.
+
+#### POST `/api/settings`
+Update Drive settings (JSON or form): `drive_account` (must be an account present on this machine, or empty for auto) and/or `drive_folder` (folder name or ID). Invalid values return `400`.
 
 #### GET `/api/jobs`
 List all download jobs.

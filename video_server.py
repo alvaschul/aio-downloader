@@ -61,7 +61,7 @@ except Exception as e:
     EXTRACTORS_AVAILABLE = False
     logger.warning(f"Extractor system not available: {e}")
 
-# Google Drive auto-upload (Nagato Uploads folder)
+# Google Drive auto-upload (destination from local Drive settings)
 try:
     import gdrive_upload as _gdrive_mod
     GDRIVE_AVAILABLE = True
@@ -69,6 +69,54 @@ except Exception as e:
     _gdrive_mod = None
     GDRIVE_AVAILABLE = False
     logger.warning(f"gdrive_upload not available: {e}")
+
+# Local Drive settings (which account/folder uploads use on THIS machine)
+try:
+    import drive_settings as _drive_settings
+    DRIVE_SETTINGS_AVAILABLE = True
+except Exception as e:
+    _drive_settings = None
+    DRIVE_SETTINGS_AVAILABLE = False
+    logger.warning(f"drive_settings not available: {e}")
+
+
+def drive_dest_label(folder_override=None):
+    """Display-safe effective Drive destination: {account, folder}.
+
+    Names/IDs only — never token material. Empty strings when Drive is
+    not configured on this machine.
+    """
+    label = {"account": "", "folder": ""}
+    if not DRIVE_SETTINGS_AVAILABLE:
+        return label
+    try:
+        settings = _drive_settings.load_settings()
+        label["account"] = _drive_settings.active_account_name(settings)
+        folder = folder_override if folder_override is not None else settings.get("drive_folder")
+        label["folder"] = (folder or "").strip() or os.environ.get("GDRIVE_FOLDER_ID", "")
+    except Exception:
+        pass
+    return label
+
+
+def drive_settings_view():
+    """Full settings payload for /api/settings (no token contents, ever)."""
+    view = {
+        "available": bool(DRIVE_SETTINGS_AVAILABLE and GDRIVE_AVAILABLE),
+        "drive_account": "",
+        "drive_folder": "",
+        "effective_account": "",
+        "accounts": [],
+    }
+    if not DRIVE_SETTINGS_AVAILABLE:
+        return view
+    settings = _drive_settings.load_settings()
+    view["drive_account"] = settings.get("drive_account", "")
+    view["drive_folder"] = settings.get("drive_folder", "")
+    view["effective_account"] = _drive_settings.active_account_name(settings)
+    view["accounts"] = _drive_settings.list_accounts()
+    view["env_folder_id"] = os.environ.get("GDRIVE_FOLDER_ID", "")
+    return view
 
 # Platform layer (Termux vs Linux paths) — falls back to the historical
 # ~/aio-downloader default if the module is somehow unavailable.
@@ -139,7 +187,7 @@ def load_jobs():
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
-def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None):
+def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None):
     jobid = str(uuid.uuid4())
     
     # Detect extractor
@@ -161,6 +209,8 @@ def enqueue_download(url, fmt="best", use_aria2=False, cookies_path=None, outdir
         "cookies": str(cookies_path) if cookies_path else None,
         "cf_clearance": cf_clearance or None,
         "playlist_cap": int(playlist_cap) if playlist_cap else None,
+        "gdrive_folder": (str(gdrive_folder).strip() or None) if gdrive_folder else None,
+        "gdrive_dest": drive_dest_label(gdrive_folder),
         "outdir": str(outdir or OUT_DIR),
         "extractor": extractor_key,
         "status": "queued",
@@ -374,8 +424,15 @@ def maybe_upload(jobid):
     errors = []
     deleted_local = False
     completed = [target for _, target in candidates]
+    job_folder = job.get("gdrive_folder")
+    with JOBS_LOCK:
+        j = JOBS.get(jobid)
+        if j:
+            j["gdrive_dest"] = drive_dest_label(job_folder)
+            save_jobs()
     uploaded, errors = _gdrive_mod.upload_completed_files(
-        completed, uploader=_gdrive_mod.upload_to_nagato
+        completed,
+        uploader=lambda p: _gdrive_mod.upload_to_nagato(p, folder=job_folder),
     )
     if GDRIVE_DELETE_LOCAL:
         for item in uploaded:
@@ -617,6 +674,8 @@ if FLASK_AVAILABLE:
         if not urls:
             return jsonify({"error": "missing url"}), 400
 
+        gdrive_folder = (request.form.get("gdrive_folder") or "").strip() or None
+
         cookies_file = None
         if "cookies_file" in request.files and request.files["cookies_file"].filename:
             f = request.files["cookies_file"]
@@ -632,11 +691,33 @@ if FLASK_AVAILABLE:
 
         job_ids = []
         for u in urls:
-            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap))
+            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap, gdrive_folder=gdrive_folder))
 
         if len(job_ids) == 1:
             return jsonify({"job_id": job_ids[0]})
         return jsonify({"job_ids": job_ids, "queued": len(job_ids)})
+
+    @app.route("/api/settings", methods=["GET"])
+    def api_settings_get():
+        return jsonify(drive_settings_view())
+
+    @app.route("/api/settings", methods=["POST"])
+    def api_settings_post():
+        if not DRIVE_SETTINGS_AVAILABLE:
+            return jsonify({"error": "drive settings not available"}), 500
+        data = request.get_json(silent=True) or {}
+        updates = {}
+        if "drive_account" in data or "drive_account" in request.form:
+            updates["drive_account"] = data.get("drive_account", request.form.get("drive_account", ""))
+        if "drive_folder" in data or "drive_folder" in request.form:
+            updates["drive_folder"] = data.get("drive_folder", request.form.get("drive_folder", ""))
+        if not updates:
+            return jsonify({"error": "nothing to update"}), 400
+        try:
+            _drive_settings.save_settings(updates)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        return jsonify(drive_settings_view())
 
     @app.route("/api/jobs", methods=["GET"])
     def api_jobs():
@@ -658,7 +739,7 @@ if FLASK_AVAILABLE:
             if not job:
                 return jsonify({"error": "job not found"}), 404
             # enqueue a fresh job with same parameters
-            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"))
+            newjid = enqueue_download(job["url"], fmt=job.get("format"), use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"))
             return jsonify({"new_job_id": newjid})
 
     @app.route("/api/cancel/<jobid>", methods=["POST"])
@@ -798,6 +879,7 @@ def cli_main():
     parser.add_argument("--playlist-cap", type=int, default=None, help="For playlist URLs: download at most N items, skip failures per item, and skip items already in the download archive")
     parser.add_argument("--use-aria2", action="store_true", help="Use aria2 RPC (requires aria2c running with RPC)")
     parser.add_argument("--cookies", help="Path to cookies.txt file")
+    parser.add_argument("--folder", default=None, help="Google Drive destination override for this download: a folder name (found/created) or folder ID. Default: the folder from Drive settings")
     parser.add_argument("--status", help="Query status for job id")
     parser.add_argument("--list-extractors", action="store_true", help="List all available extractors")
     parser.add_argument("--detect", help="Detect extractor for a URL")
@@ -812,7 +894,7 @@ def cli_main():
         app.run(host="0.0.0.0", port=args.port, threaded=True)
     elif args.download:
         url = " ".join(args.download)
-        jid = enqueue_download(url, fmt=args.format, use_aria2=args.use_aria2, cookies_path=args.cookies, outdir=OUT_DIR, playlist_cap=args.playlist_cap)
+        jid = enqueue_download(url, fmt=args.format, use_aria2=args.use_aria2, cookies_path=args.cookies, outdir=OUT_DIR, playlist_cap=args.playlist_cap, gdrive_folder=args.folder)
         print("Enqueued job:", jid)
         # Wait for completion (optional)
         print("Waiting for job to finish (polling)...")

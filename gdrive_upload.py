@@ -1,23 +1,48 @@
-"""Google Drive auto-upload for AIO Downloader.
+"""Google Drive upload for AIO Downloader.
 
-Uploads finished downloads into a Google Drive folder. Configuration comes
-from the environment (or a .env-style export) — nothing private is hardcoded:
+Uploads finished downloads into a Google Drive folder chosen by THIS
+machine's local settings (see drive_settings.py): which locally-added
+account to upload as, and which folder uploads go to. There is no bundled
+or default account — a fresh clone has zero credentials, and every install
+signs in with its own Google account on its own machine. Tokens live only
+in the state dir (gitignored), never in the repo.
 
-    GDRIVE_FOLDER_ID   - destination folder id (required for uploads)
-    GOOGLE_TOKEN_PATH  - path to the OAuth token JSON
-                         (default: <tools dir>/.runtime/google_token.json)
+Configuration, in the order uploads resolve it:
+
+    account   --account flag / per-job override
+              > settings.json "drive_account"
+              > the machine's only local account (auto)
+              Accounts are named token files in <state dir>/gdrive-accounts/,
+              plus a token already on this machine at the historical path
+              (<state dir>/.runtime/google_token.json, or $GOOGLE_TOKEN_PATH)
+              which is offered as the account named "local".
+    folder    --folder flag / per-job override
+              > settings.json "drive_folder" (a folder NAME — found or
+                created in the active account — or a folder ID, validated)
+              > $GDRIVE_FOLDER_ID (legacy, treated as an ID)
     GDRIVE_CLIENT_SECRET - path to the OAuth client-secret JSON
                          (default: <tools dir>/.runtime/client_secret.json)
     GDRIVE_RESUMABLE   - "1" to use resumable (chunked) uploads instead of
                          the default simple upload (see upload_file)
+
+CLI:
+    gdrive_upload.py upload [--folder F] [--account A] FILE... | --dir DIR
+    gdrive_upload.py accounts            list accounts on this machine
+    gdrive_upload.py add-account NAME    sign in and save a new account
+    gdrive_upload.py set-account NAME    choose the active account
+    gdrive_upload.py set-folder VALUE    set default folder ('' clears)
+    gdrive_upload.py settings            show effective settings
 
 Idempotent: skips files already present in the target folder — but only
 when the remote size matches the local size. Every upload is verified:
 the size Drive reports afterwards must equal the local file size.
 """
 import os
+import re
 import sys
 from pathlib import Path
+
+import drive_settings
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -50,30 +75,141 @@ TEMP_SUFFIXES = frozenset((".part", ".tmp", ".ytdl", ".aria2", ".crdownload"))
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
 
-def get_service():
+def resolve_account(account=None):
+    """Resolve the effective account name for an upload ('' if none)."""
+    if account:
+        return drive_settings.validate_account_name(account)
+    return drive_settings.active_account_name()
+
+
+def get_service(account=None):
+    """Drive service for *account* (default: the effective local account).
+
+    Uses that account's token file; refreshes it when possible; otherwise
+    runs the same one-time loopback OAuth flow this module has always used
+    and saves the token back to the account's file.
+    """
+    name = resolve_account(account)
+    if not name:
+        accounts = drive_settings.list_accounts()
+        if not accounts:
+            raise RuntimeError(
+                "No Google Drive account on this machine yet — add your own "
+                "with: gdrive_upload.py add-account <name>"
+            )
+        raise RuntimeError(
+            "Several Drive accounts exist on this machine but none is "
+            "selected — pick one with: gdrive_upload.py set-account <name>"
+        )
+    token_path = drive_settings.account_token_path(name)
     creds = None
-    if os.path.exists(TOKEN_PATH):
-        creds = Credentials.from_authorized_user_file(TOKEN_PATH, SCOPES)
+    if token_path.exists():
+        creds = Credentials.from_authorized_user_file(str(token_path), SCOPES)
     if not creds or not creds.valid:
         if creds and creds.expired and creds.refresh_token:
             creds.refresh(Request())
         else:
             if not os.path.exists(CLIENT_SECRET_PATH):
                 raise RuntimeError(
-                    f"No valid token at {TOKEN_PATH} and no client secret at "
-                    f"{CLIENT_SECRET_PATH} — cannot authenticate to Drive."
+                    f"No valid token at {token_path} and no client secret at "
+                    f"{CLIENT_SECRET_PATH} — cannot authenticate to Drive. "
+                    f"Add the account with: gdrive_upload.py add-account {name}"
                 )
             flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_PATH, SCOPES)
             # A fixed loopback port makes one-time OAuth usable on a headless VPS
             # through SSH forwarding: ssh -L 8765:127.0.0.1:8765 user@host.
             creds = flow.run_local_server(port=OAUTH_PORT, host="127.0.0.1")
-        token_path = Path(TOKEN_PATH)
         token_path.parent.mkdir(parents=True, exist_ok=True)
         token_path.touch(mode=0o600, exist_ok=True)
         token_path.chmod(0o600)
         with token_path.open("w") as token:
             token.write(creds.to_json())
     return build("drive", "v3", credentials=creds)
+
+
+_FOLDER_ID_RE = re.compile(r"^[A-Za-z0-9_-]{20,}$")
+_folder_id_cache = {}
+
+
+def looks_like_folder_id(value):
+    """Heuristic: Drive folder IDs are long URL-safe tokens without spaces;
+    anything else (spaces, short, punctuation) is treated as a NAME."""
+    return bool(_FOLDER_ID_RE.match((value or "").strip()))
+
+
+def _validate_folder_id(service, folder_id):
+    try:
+        meta = service.files().get(
+            fileId=folder_id, fields="id,name,mimeType,trashed"
+        ).execute()
+    except HttpError as e:
+        raise ValueError(
+            f"Drive folder ID '{folder_id}' could not be read ({e}) — "
+            "check the ID, or use a folder name instead"
+        ) from e
+    if meta.get("trashed"):
+        raise ValueError(f"Drive folder ID '{folder_id}' is in the trash")
+    if meta.get("mimeType") != "application/vnd.google-apps.folder":
+        raise ValueError(
+            f"Drive ID '{folder_id}' is not a folder "
+            f"(it is {meta.get('mimeType') or 'unknown type'})"
+        )
+    return folder_id
+
+
+def _find_or_create_folder(service, name):
+    if name in _folder_id_cache:
+        return _folder_id_cache[name]
+    q = (
+        f"name = '{name.replace(chr(39), chr(92) + chr(39))}' and "
+        "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+    )
+    found = service.files().list(q=q, fields="files(id,name)", pageSize=1).execute()
+    files = found.get("files") or []
+    if files:
+        folder_id = files[0]["id"]
+    else:
+        created = service.files().create(
+            body={"name": name, "mimeType": "application/vnd.google-apps.folder"},
+            fields="id,name",
+        ).execute()
+        folder_id = created["id"]
+    _folder_id_cache[name] = folder_id
+    return folder_id
+
+
+def resolve_folder_id(service, folder=None):
+    """Resolve the destination folder ID for an upload.
+
+    *folder* (per-upload override) wins over the settings default, which
+    wins over the legacy $GDRIVE_FOLDER_ID. A settings/override value is a
+    folder NAME (found or created in the active account) or a folder ID
+    (validated against Drive). Returns None when nothing is configured.
+    """
+    value = folder if folder is not None else drive_settings.load_settings().get("drive_folder")
+    value = (value or "").strip()
+    if not value:
+        return os.environ.get("GDRIVE_FOLDER_ID", "") or None
+    if looks_like_folder_id(value):
+        return _validate_folder_id(service, value)
+    return _find_or_create_folder(service, value)
+
+
+def effective_destination(folder=None, account=None):
+    """Display-safe view of where uploads will go (no token material)."""
+    settings = drive_settings.load_settings()
+    name = resolve_account(account)
+    value = folder if folder is not None else settings.get("drive_folder")
+    value = (value or "").strip()
+    source = "override" if folder is not None else ("settings" if value else "env")
+    if not value:
+        value = os.environ.get("GDRIVE_FOLDER_ID", "")
+    return {
+        "account": name,
+        "account_email": drive_settings.account_email(name) if name else None,
+        "folder": value,
+        "folder_source": source if value else "none",
+    }
 
 
 def upload_file(service, path, folder_id=None):
@@ -122,17 +258,22 @@ def upload_file(service, path, folder_id=None):
     return r
 
 
-def upload_to_nagato(path):
+def upload_to_nagato(path, folder=None, account=None):
     """
-    Upload a single file into the configured Drive folder.
+    Upload a single file to the configured Drive destination.
+    Account/folder resolve per drive_settings (explicit args win).
     Returns (True, {id, name, webViewLink}) on success,
             (False, error_string) on failure.
     """
     try:
-        if not DRIVE_FOLDER_ID:
-            return False, "GDRIVE_FOLDER_ID not set - auto-upload disabled"
-        service = get_service()
-        r = upload_file(service, path, DRIVE_FOLDER_ID)
+        service = get_service(account=account)
+        folder_id = resolve_folder_id(service, folder)
+        if not folder_id:
+            return False, (
+                "no Drive destination configured — set a default folder in "
+                "Settings or GDRIVE_FOLDER_ID; auto-upload disabled"
+            )
+        r = upload_file(service, path, folder_id)
         return True, r
     except Exception as e:
         return False, str(e)
@@ -170,14 +311,16 @@ def iter_completed_media(paths):
         yield resolved
 
 
-def upload_completed_files(paths, uploader=None):
+def upload_completed_files(paths, uploader=None, folder=None, account=None):
     """Upload completed media paths, returning ``(uploaded, errors)``.
 
     This is the shared post-download hook for CLI, custom extractors, and web
     jobs. The uploader is injectable for tests and must return the same
-    ``(ok, result)`` pair as :func:`upload_to_nagato`.
+    ``(ok, result)`` pair as :func:`upload_to_nagato`. *folder* / *account*
+    are per-batch overrides forwarded to the default uploader.
     """
-    uploader = uploader or upload_to_nagato
+    if uploader is None:
+        uploader = lambda p: upload_to_nagato(p, folder=folder, account=account)  # noqa: E731
     uploaded = []
     errors = []
     for target in iter_completed_media(paths):
@@ -197,24 +340,143 @@ def upload_completed_files(paths, uploader=None):
     return uploaded, errors
 
 
+def add_account(name):
+    """Sign in with a Google account and save its token under *name*.
+
+    Uses the exact OAuth step get_service() has always used (loopback
+    consent via the client secret at CLIENT_SECRET_PATH) — the token is
+    saved to gdrive-accounts/<name>.json on THIS machine only.
+    """
+    name = drive_settings.validate_account_name(name)
+    if name == drive_settings.LOCAL_ACCOUNT:
+        raise ValueError(
+            "'local' is reserved for a token already on this machine — "
+            "pick another name"
+        )
+    if not os.path.exists(CLIENT_SECRET_PATH):
+        raise RuntimeError(
+            f"No client secret at {CLIENT_SECRET_PATH} — create a Google "
+            "OAuth Desktop-app client, download its JSON there "
+            "(or set GDRIVE_CLIENT_SECRET), then retry."
+        )
+    token_path = drive_settings.account_token_path(name)
+    print(f"Signing in for account '{name}'...")
+    print(
+        "A Google consent page will open (or print a URL). On a headless "
+        f"host, forward the callback port first: "
+        f"ssh -N -L {OAUTH_PORT}:127.0.0.1:{OAUTH_PORT} user@host"
+    )
+    flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_PATH, SCOPES)
+    creds = flow.run_local_server(port=OAUTH_PORT, host="127.0.0.1")
+    token_path.parent.mkdir(parents=True, exist_ok=True)
+    token_path.touch(mode=0o600, exist_ok=True)
+    token_path.chmod(0o600)
+    with token_path.open("w") as token:
+        token.write(creds.to_json())
+    email = None
+    try:
+        about = build("drive", "v3", credentials=creds).about().get(
+            fields="user(emailAddress,displayName)"
+        ).execute()
+        email = (about.get("user") or {}).get("emailAddress")
+    except Exception:
+        pass
+    drive_settings.save_account_email(name, email)
+    print(f"Saved account '{name}'" + (f" ({email})" if email else "") + f" → {token_path}")
+    return name
+
+
+def _cmd_accounts():
+    accounts = drive_settings.list_accounts()
+    if not accounts:
+        print("No Drive accounts on this machine yet.")
+        print("Add your own with: gdrive_upload.py add-account <name>")
+        return
+    for a in accounts:
+        marker = "*" if a["active"] else " "
+        label = a["name"] + (f" ({a['email']})" if a["email"] else "")
+        print(f"{marker} {label}  [{a['source']}]")
+    print("(* = active; choose with: gdrive_upload.py set-account <name>)")
+
+
+def _cmd_settings():
+    settings = drive_settings.load_settings()
+    dest = effective_destination()
+    print(f"settings file : {drive_settings.settings_path()}")
+    print(f"account (set) : {settings.get('drive_account') or '(auto)'}")
+    print(f"account (used): {dest['account'] or '(none)'}"
+          + (f" ({dest['account_email']})" if dest["account_email"] else ""))
+    print(f"folder        : {dest['folder'] or '(not configured)'}"
+          f"  [from {dest['folder_source']}]")
+
+
 def main():
     args = sys.argv[1:]
-    video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
-                  ".jpg", ".jpeg", ".png", ".webp", ".gif")
+
+    if args and args[0] == "accounts":
+        _cmd_accounts()
+        return
+    if args and args[0] == "settings":
+        _cmd_settings()
+        return
+    if args and args[0] == "set-account":
+        if len(args) != 2:
+            print("usage: gdrive_upload.py set-account <name>")
+            sys.exit(1)
+        saved = drive_settings.save_settings({"drive_account": args[1]})
+        print(f"Active Drive account: {saved['drive_account']}")
+        return
+    if args and args[0] == "set-folder":
+        value = args[1] if len(args) > 1 else ""
+        saved = drive_settings.save_settings({"drive_folder": value})
+        print(f"Default Drive folder: {saved['drive_folder'] or '(cleared)'}")
+        return
+    if args and args[0] == "add-account":
+        if len(args) != 2:
+            print("usage: gdrive_upload.py add-account <name>")
+            sys.exit(1)
+        try:
+            add_account(args[1])
+        except Exception as e:
+            print(f"FAIL: {e}")
+            sys.exit(1)
+        return
+
+    # Upload mode: `upload` subcommand, bare file list, or --dir (legacy).
+    if args and args[0] == "upload":
+        args = args[1:]
+    folder = None
+    account = None
+    directory = None
     files = []
-    if args and args[0] == "--dir":
-        d = args[1]
-        for fn in sorted(os.listdir(d)):
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg == "--folder" and i + 1 < len(args):
+            folder = args[i + 1]
+            i += 2
+        elif arg == "--account" and i + 1 < len(args):
+            account = args[i + 1]
+            i += 2
+        elif arg == "--dir" and i + 1 < len(args):
+            directory = args[i + 1]
+            i += 2
+        else:
+            files.append(arg)
+            i += 1
+    if directory:
+        video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
+                      ".jpg", ".jpeg", ".png", ".webp", ".gif")
+        for fn in sorted(os.listdir(directory)):
             if fn.lower().endswith(video_exts):
-                files.append(os.path.join(d, fn))
-    else:
-        files = args
+                files.append(os.path.join(directory, fn))
 
     if not files:
         print("no files to upload")
         sys.exit(1)
 
-    service = get_service()
+    service = get_service(account=account)
+    folder_id = resolve_folder_id(service, folder)
     for f in files:
         if not os.path.exists(f):
             print(f"SKIP (missing): {f}")
@@ -222,7 +484,7 @@ def main():
         size = os.path.getsize(f)
         print(f"Uploading {os.path.basename(f)} ({size/1e6:.1f} MB)...")
         try:
-            r = upload_file(service, f, DRIVE_FOLDER_ID)
+            r = upload_file(service, f, folder_id)
             print(f"  OK id={r.get('id')} link={r.get('webViewLink')}")
         except Exception as e:
             print(f"  FAIL: {e}")

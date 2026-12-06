@@ -597,6 +597,12 @@
                             </div>
 
                             <div class="form-group">
+                                <label for="driveFolderOverride">Drive Folder <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional override)</span></label>
+                                <input type="text" id="driveFolderOverride" name="gdrive_folder" placeholder="Folder name or folder ID" autocomplete="off">
+                                <div class="hint">Where this download uploads in Google Drive. Empty = your default from Drive Settings below.</div>
+                            </div>
+
+                            <div class="form-group">
                                 <label for="cookies">Cookies File <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional)</span></label>
                                 <input type="file" id="cookies" name="cookies" accept=".txt">
                                 <div class="hint">Use for Instagram, private videos, or login-gated sites.</div>
@@ -629,6 +635,24 @@
                                 </div>
                             </div>
                         </form>
+                    </div>
+
+                    <div class="card" style="margin-top:16px;">
+                        <h2>⚙️ Drive Settings</h2>
+                        <div class="form-group">
+                            <label for="driveAccountSelect">Upload Account</label>
+                            <select id="driveAccountSelect"></select>
+                            <div class="hint">Accounts are added on this machine only — your token never leaves this device. Add one in a terminal: <code>gdrive_upload.py add-account &lt;name&gt;</code></div>
+                        </div>
+                        <div class="form-group">
+                            <label for="driveFolderInput">Default Upload Folder</label>
+                            <input type="text" id="driveFolderInput" placeholder="Folder name (e.g. AIO Downloads) or folder ID" autocomplete="off">
+                            <div class="hint">A name is found — or created — in the active account's Drive. An ID is used as-is (checked first).</div>
+                        </div>
+                        <div class="actions">
+                            <button type="button" id="saveSettingsBtn" class="btn secondary">Save Settings</button>
+                        </div>
+                        <div class="hint" id="driveSettingsInfo" style="margin-top:10px;"></div>
                     </div>
                 </div>
 
@@ -675,6 +699,11 @@
             url: document.getElementById('url'),
             format: document.getElementById('format'),
             playlistCap: document.getElementById('playlistCap'),
+            driveFolderOverride: document.getElementById('driveFolderOverride'),
+            driveAccountSelect: document.getElementById('driveAccountSelect'),
+            driveFolderInput: document.getElementById('driveFolderInput'),
+            saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+            driveSettingsInfo: document.getElementById('driveSettingsInfo'),
             cookies: document.getElementById('cookies'),
             cfClearance: document.getElementById('cfClearance'),
             useAria2: document.getElementById('useAria2'),
@@ -735,6 +764,7 @@
             formData.append('url', url);
             formData.append('format', els.format.value);
             if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
+            if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
             formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
             if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
             if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
@@ -764,6 +794,7 @@
             formData.append('urls', raw);
             formData.append('format', els.format.value);
             if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
+            if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
             formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
             if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
             if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
@@ -877,6 +908,9 @@
                 <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
                 ${showProg ? `<div class="job-meta" style="color:#ffd166;font-weight:700;">⏬ ${progress.toFixed(0)}%${job.speed ? ' · ' + escapeHtml(job.speed) : ''}</div>` : ''}
                 ${job.playlist_total ? `<div class="job-meta">📃 Item ${job.playlist_item || 0} of ${job.playlist_total}</div>` : ''}
+                ${job.gdrive_dest && (job.gdrive_dest.account || job.gdrive_dest.folder) ? `<div class="job-meta">☁️ Drive: ${escapeHtml(job.gdrive_dest.account || '—')}${job.gdrive_dest.folder ? ' → ' + escapeHtml(job.gdrive_dest.folder) : ''}</div>` : ''}
+                ${job.gdrive && job.gdrive.link ? `<div class="job-meta">☁️ Uploaded: <a href="${escapeHtml(job.gdrive.link)}" target="_blank" rel="noopener" style="color:var(--accent);">open in Drive</a>${job.gdrive.count ? ` (${job.gdrive.count} files)` : ''}</div>` : ''}
+                ${job.gdrive_error ? `<div class="job-meta" style="color:var(--err);">☁️ Upload failed: ${escapeHtml(job.gdrive_error)}</div>` : ''}
                 ${job.message ? `<div class="job-meta">${escapeHtml(job.message)}</div>` : ''}
                 <div class="job-actions">${jobActionsHtml(job)}</div>
             `;
@@ -1076,8 +1110,62 @@
         ['dragleave','drop'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.remove('drop-hint'); }));
         els.url.addEventListener('drop', (e) => { const t = e.dataTransfer.getData('text'); if (t) feedLinks(t); });
 
+        // ----- Drive settings -----
+        async function loadSettings() {
+            if (!els.driveAccountSelect) return;
+            try {
+                const response = await fetch(`${API_BASE}/settings`);
+                const data = await response.json();
+                const accounts = data.accounts || [];
+                els.driveAccountSelect.innerHTML = '';
+                const autoOpt = document.createElement('option');
+                autoOpt.value = '';
+                autoOpt.textContent = accounts.length === 1 ? `Auto — ${accounts[0].name}` : 'Auto (only account on this machine)';
+                els.driveAccountSelect.appendChild(autoOpt);
+                for (const a of accounts) {
+                    const opt = document.createElement('option');
+                    opt.value = a.name;
+                    opt.textContent = a.name + (a.email ? ` (${a.email})` : '');
+                    els.driveAccountSelect.appendChild(opt);
+                }
+                els.driveAccountSelect.value = data.drive_account || '';
+                els.driveFolderInput.value = data.drive_folder || '';
+                const dest = data.effective_account || (accounts.length === 1 ? accounts[0].name : '');
+                const folderLabel = data.drive_folder || data.env_folder_id || '';
+                els.driveSettingsInfo.textContent = accounts.length === 0
+                    ? 'No Drive account on this machine yet — uploads are off until you add one (see above).'
+                    : `Uploads go to: ${dest || '—'}${folderLabel ? ' → ' + folderLabel : ' → (no folder set — auto-upload off)'}`;
+            } catch (error) {
+                console.error('Failed to load settings:', error);
+            }
+        }
+
+        async function saveSettings() {
+            els.saveSettingsBtn.disabled = true;
+            try {
+                const response = await fetch(`${API_BASE}/settings`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        drive_account: els.driveAccountSelect.value,
+                        drive_folder: els.driveFolderInput.value.trim(),
+                    }),
+                });
+                const data = await response.json().catch(() => ({}));
+                if (!response.ok) throw new Error(data.error || 'Save failed');
+                showToast('Drive settings saved', 'ok');
+                await loadSettings();
+            } catch (error) {
+                showToast(`Error: ${error.message}`, 'err');
+            } finally {
+                els.saveSettingsBtn.disabled = false;
+            }
+        }
+        if (els.saveSettingsBtn) els.saveSettingsBtn.addEventListener('click', saveSettings);
+
         loadExtractors();
         loadJobs();
+        loadSettings();
         setInterval(loadJobs, 2000);
     </script>
 </body>

@@ -52,14 +52,25 @@ case "${1:-}" in
     detect)
         exec "$PY" "$CODE_DIR/video_server.py" --detect "$2"
         ;;
+    drive)
+        shift
+        exec "$PY" "$CODE_DIR/gdrive_upload.py" "$@"
+        ;;
     *)
-        echo "Usage: vidget {serve|download|status|list-extractors|detect} [args...]"
+        echo "Usage: vidget {serve|download|status|list-extractors|detect|drive} [args...]"
         echo "  serve [--port N]    Start web UI (default port 9090)"
         echo "  download <url> [--format best|1080p|720p|480p|audio] [--use-aria2]"
         echo "                   [--cookies /path/to/cookies.txt] [--playlist-cap N]"
+        echo "                   [--folder NAME_OR_ID]  Drive upload destination override"
         echo "  status <job_id>     Check job status"
         echo "  list-extractors     List available extractors"
         echo "  detect <url>        Detect extractor for URL"
+        echo "  drive accounts      List Drive accounts on this machine"
+        echo "  drive add-account <name>   Sign in and save a new Drive account"
+        echo "  drive set-account <name>   Choose the active Drive account"
+        echo "  drive set-folder <value>   Set default upload folder (name or ID)"
+        echo "  drive settings      Show effective Drive settings"
+        echo "  drive upload [--folder F] [--account A] <file...>"
         exit 1
         ;;
 esac
