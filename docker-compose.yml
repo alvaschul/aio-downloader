@@ -1,0 +1,34 @@
+# AIO Downloader — one-command deployment on a Linux server.
+#
+#   docker compose up -d --build
+#   open http://localhost:9090
+#
+# ALL state — settings.json, Drive account tokens, cookies, jobs and
+# downloads — lives in the aio-data volume. The image contains zero
+# credentials; rebuilding or upgrading it never touches your tokens.
+# Your Drive token exists ONLY inside that volume, on your server.
+services:
+  aio-downloader:
+    build: .
+    image: aio-downloader:latest
+    container_name: aio-downloader
+    ports:
+      - "9090:9090"
+    environment:
+      AIO_DOWNLOADER_DIR: /data
+      # Optional host-env passthrough (set the variable on the host or
+      # in a .env file next to this compose file):
+      AIO_MAX_PARALLEL: ${AIO_MAX_PARALLEL:-}
+      GDRIVE_FOLDER_ID: ${GDRIVE_FOLDER_ID:-}
+      GDRIVE_RESUMABLE: ${GDRIVE_RESUMABLE:-}
+      # GOOGLE_TOKEN_PATH is NOT passed through empty on purpose: point
+      # it at a path inside /data if you keep the "local" token elsewhere,
+      # e.g. GOOGLE_TOKEN_PATH=/data/.runtime/google_token.json (default).
+    volumes:
+      - aio-data:/data
+      # Alternative: keep downloads on the host instead of in the volume:
+      # - ./downloads:/data/downloads
+    restart: unless-stopped
+
+volumes:
+  aio-data:

@@ -1,0 +1,25 @@
+# The image is code-only. Credentials and per-machine state must NEVER
+# enter the build context — they live in the /data volume at runtime.
+.git
+.github
+.venv
+venv
+__pycache__
+*.pyc
+*.log
+.env
+.pids
+
+# Local-only Drive credentials & settings (see .gitignore)
+.runtime/
+gdrive-accounts/
+settings.json
+cookies/
+
+# Runtime state
+jobs.json
+downloads/
+download-archive.txt
+
+# Not needed at runtime
+tests/

@@ -100,6 +100,28 @@ bash ~/aio-downloader/run.sh start
 
 Then open http://localhost:9090 in your browser!
 
+## Run with Docker (Linux servers)
+
+For an always-on downloader on a Linux server, use the bundled image:
+
+```bash
+git clone https://github.com/alvaschul/aio-downloader.git
+cd aio-downloader
+docker compose up -d --build
+```
+
+Then open `http://<server>:9090`. The image is `python:3.12-slim` + ffmpeg, aria2 and nodejs (node powers yt-dlp's `--js-runtimes` bot-wall fix), with the app and its Python deps in a venv; the server runs on port **9090**.
+
+**State and credentials live in the volume, never in the image.** `docker-compose.yml` mounts the named volume `aio-data` at `/data`, and *everything* per-machine — `settings.json`, Drive account tokens (`gdrive-accounts/`, `.runtime/`), cookies, `jobs.json`, and the downloads themselves — is written there. A `.dockerignore` guarantees those paths can never enter the build context, so the image contains **zero credentials** and rebuilding/upgrading it (`docker compose up -d --build` again) never touches your tokens. Add your Drive account from inside the running deployment, e.g.:
+
+```bash
+docker compose exec aio-downloader python gdrive_upload.py add-account work
+```
+
+(One-time OAuth on a headless server: forward the loopback port first — `ssh -N -L 8765:127.0.0.1:8765 user@server` — see *Adding a Drive account* below.)
+
+Optional host-env passthrough is wired in the compose file: `AIO_MAX_PARALLEL`, `GDRIVE_FOLDER_ID`, `GDRIVE_RESUMABLE`. To keep downloads on the host instead of in the volume, uncomment the `./downloads:/data/downloads` bind mount.
+
 ## Usage
 
 ### Start aria2 (RPC) - Optional

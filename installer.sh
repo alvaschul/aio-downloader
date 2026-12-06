@@ -33,6 +33,9 @@ cat > requirements.txt <<'PYREQ'
 Flask>=2.0
 yt-dlp>=2026.0.0
 aria2p>=0.10.0
+google-api-python-client>=2.0
+google-auth>=2.0
+google-auth-oauthlib>=1.0
 PYREQ
 fi
 
