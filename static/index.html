@@ -1,1237 +1,1122 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-    <title>AIO Downloader</title>
-    <style>
-        * { margin: 0; padding: 0; box-sizing: border-box; }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AIO Downloader</title>
+<style>
+/* ============================================================
+   AIO DOWNLOADER "DL-01" — instrument faceplate system
+   after teenage engineering hardware (OP-1 / TX-6 / TP-7)
+   sourced via Refero Styles · teenage engineering entry
+   flat light-gray aluminum · hairline seams · square keys
+   one loud safety-orange control · LCD readouts · mono labels
+   ============================================================ */
+:root{
+  --bench:#bcbcb7;          /* surface the machine sits on */
+  --panel:#e4e4e1;          /* chassis aluminum */
+  --panel-2:#dbdbd7;        /* recessed module */
+  --surface:#d4d4d1;        /* key / well gray */
+  --well:#efefec;           /* input wells */
+  --ink:#141414;
+  --ink-soft:#3a3a37;
+  --muted:#5c5c58;
+  --seam:#a9a9a4;           /* module seams */
+  --hairline:#c6c6c1;
+  --accent:#ff4a00;         /* safety orange — touch here */
+  --accent-deep:#c33800;    /* orange for text */
+  --dark:#262626;           /* panel-dark band */
+  --dark-2:#1b1b1b;
+  --lcd:#9aa48c;            /* LCD glass */
+  --lcd-ink:#22271d;
+  --led-amber:#e79a00;
+  --led-green:#2e8b57;
+  --led-red:#cf3527;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono",Consolas,"DejaVu Sans Mono",monospace;
+  --sans:"Helvetica Neue",Helvetica,Arial,"Segoe UI",sans-serif;
+}
+*{margin:0;padding:0;box-sizing:border-box;border-radius:0!important}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{
+  background:var(--bench);
+  background-image:radial-gradient(rgba(20,20,20,.055) 1px, transparent 1.4px);
+  background-size:22px 22px;
+  color:var(--ink);
+  font-family:var(--sans);
+  padding:18px 12px 30px;
+  overflow-x:hidden;
+}
+::selection{background:var(--accent);color:#fff}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 
-        :root {
-            --bg: #070a14;
-            --surface: rgba(255,255,255,0.04);
-            --surface-2: rgba(255,255,255,0.06);
-            --border: rgba(255,255,255,0.08);
-            --text: #e8eaff;
-            --text-muted: #8a90b8;
-            --accent: #7aa3ff;
-            --accent-2: #a78bfa;
-            --ok: #4ade80;
-            --warn: #fbbf24;
-            --err: #f87171;
-            --cancel: #94a3b8;
-            --glow: rgba(122,163,255,0.22);
-            --radius: 16px;
-        }
+/* ---------- chassis ---------- */
+.chassis{
+  position:relative;
+  max-width:1180px;margin:0 auto;
+  background:var(--panel);
+  border:1.5px solid #8f8f8a;
+  box-shadow:10px 10px 0 rgba(20,20,20,.20);
+  padding:20px 20px 14px;
+}
+.screw{position:absolute;width:15px;height:15px;border-radius:50%!important;
+  background:radial-gradient(circle at 35% 32%,#f4f4f1,#b9b9b5 55%,#8a8a85);
+  border:1px solid #7d7d78;}
+.screw::after{content:"";position:absolute;left:1.5px;right:1.5px;top:50%;height:1.6px;margin-top:-.8px;background:#5c5c58;transform:rotate(38deg)}
+.screw.tl{top:7px;left:7px}.screw.tr{top:7px;right:7px}
+.screw.bl{bottom:7px;left:7px}.screw.br{bottom:7px;right:7px}
+.screw.tr::after{transform:rotate(-24deg)}.screw.bl::after{transform:rotate(71deg)}.screw.br::after{transform:rotate(-52deg)}
 
-        html, body { height: 100%; }
+/* ---------- silkscreen type ---------- */
+.lbl{font-family:var(--mono);font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted)}
+.lbl b{color:var(--ink);font-weight:700}
+.module-tag{display:flex;align-items:baseline;gap:10px;margin-bottom:12px}
+.module-tag .no{font-family:var(--mono);font-size:11px;font-weight:700;color:#fff;background:var(--ink);padding:2px 6px;letter-spacing:.1em}
+.module-tag .name{font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.22em;text-transform:uppercase}
+.module-tag .rule{flex:1;border-top:1.5px solid var(--ink);position:relative;top:-3px}
+.module-tag .plus{font-family:var(--mono);color:var(--muted);font-size:12px}
 
-        body {
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
-            background:
-              radial-gradient(circle at top left, rgba(91,124,250,0.28), transparent 45%),
-              radial-gradient(circle at bottom right, rgba(124,58,237,0.28), transparent 45%),
-              var(--bg);
-            color: var(--text);
-            padding: 16px;
-            padding-left: max(16px, env(safe-area-inset-left));
-            padding-right: max(16px, env(safe-area-inset-right));
-            padding-top: max(16px, env(safe-area-inset-top));
-            padding-bottom: max(16px, env(safe-area-inset-bottom));
-            -webkit-tap-highlight-color: transparent;
-            overflow-x: hidden;
-        }
+/* ---------- header plate ---------- */
+.plate{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch;justify-content:space-between;
+  border-bottom:2px solid var(--ink);padding-bottom:14px;margin-bottom:16px}
+.brand{min-width:230px}
+.wordmark{font-size:34px;font-weight:300;letter-spacing:-.01em;line-height:1;text-transform:lowercase}
+.wordmark em{font-style:normal;color:var(--accent-deep);font-weight:500}
+.model{font-family:var(--mono);font-size:11px;letter-spacing:.18em;margin-top:7px;color:var(--ink)}
+.model .tag{display:inline-block;background:var(--accent);color:#fff;padding:1px 6px;font-weight:700;margin-right:8px}
+.brand .sub{font-family:var(--mono);font-size:10px;letter-spacing:.12em;color:var(--muted);margin-top:6px;text-transform:uppercase}
+.power{display:flex;align-items:center;gap:7px;margin-top:9px;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.led{width:9px;height:9px;border-radius:50%!important;background:var(--led-green);border:1px solid rgba(20,20,20,.45);flex:none}
+.led.amber{background:var(--led-amber)} .led.red{background:var(--led-red)} .led.off{background:#b9b9b5}
+.led.pulse{animation:pulse 1.5s steps(2,start) infinite}
+@keyframes pulse{50%{opacity:.25}}
 
-        .container { max-width: 1100px; margin: 0 auto; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
+/* LCD readout */
+.lcd{background:var(--lcd);border:1.5px solid #6d7560;
+  box-shadow:inset 0 2px 6px rgba(34,39,29,.45), inset 0 -1px 0 rgba(255,255,255,.35);
+  padding:10px 14px 8px;color:var(--lcd-ink);min-width:290px;flex:1;max-width:460px}
+.lcd .row{display:flex;gap:18px;justify-content:space-between}
+.lcd .cell{text-align:left}
+.lcd .num{font-family:var(--mono);font-size:26px;font-weight:700;line-height:1;letter-spacing:.02em}
+.lcd .cap{font-family:var(--mono);font-size:9px;letter-spacing:.2em;text-transform:uppercase;margin-top:4px;opacity:.75}
+.lcd .foot{border-top:1px solid rgba(34,39,29,.35);margin-top:8px;padding-top:5px;
+  font-family:var(--mono);font-size:9.5px;letter-spacing:.16em;text-transform:uppercase;display:flex;justify-content:space-between;gap:10px}
+.lcd .foot span{white-space:nowrap;min-width:0}
+.lcd .foot span:last-child{overflow:hidden;text-overflow:ellipsis}
+.grid>*{min-width:0}
+.module,.slot .well,.lcdline,.field,.manifest,.track,.service,.bank,.stepper{min-width:0}
 
-        header {
-            background: rgba(255,255,255,0.05);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 22px;
-            margin-bottom: 18px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.45);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            gap: 16px;
-            flex-wrap: wrap;
-        }
+/* ---------- layout ---------- */
+.grid{display:flex;flex-direction:column;gap:22px}
+.m-input{order:1}.m-transport{order:2}.m-deck{order:3}.m-service{order:4}.m-spec{order:5}
+@media(min-width:960px){
+  .grid{display:grid;grid-template-columns:400px 1fr;align-items:start;column-gap:26px}
+  .m-input{grid-column:1;grid-row:1}
+  .m-transport{grid-column:1;grid-row:2}
+  .m-service{grid-column:1;grid-row:3}
+  .m-deck{grid-column:2;grid-row:1/4;align-self:start}
+  .m-spec{grid-column:2;grid-row:4}
+}
+.module{border-top:2px solid var(--ink);padding-top:12px}
+.module.flush{border-top:none;padding-top:0}
+form#downloadForm{display:contents}
 
-        header h1 {
-            font-size: 1.7rem;
-            font-weight: 800;
-            background: linear-gradient(135deg, #c7d2fe, #a78bfa);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            background-clip: text;
-            letter-spacing: 0.2px;
-        }
+/* ---------- input module ---------- */
+.slot{display:flex;gap:8px}
+.well{flex:1;background:var(--well);border:1.5px solid var(--ink);padding:0 12px;min-height:50px;
+  display:flex;align-items:center;box-shadow:inset 0 2px 0 rgba(20,20,20,.12)}
+.well input{flex:1;border:none;background:transparent;font-family:var(--mono);font-size:13.5px;color:var(--ink);outline:none;min-width:0}
+.well input::placeholder{color:#9a9a94}
+.well input.drop-hint{outline:2px dashed var(--accent);outline-offset:-2px}
+.key{background:var(--surface);border:1.5px solid var(--ink);color:var(--ink);
+  font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  padding:0 14px;min-height:50px;cursor:pointer;box-shadow:3px 3px 0 var(--ink);
+  display:inline-flex;align-items:center;justify-content:center;gap:7px;user-select:none}
+.key:active{transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+.key.small{min-height:38px;padding:0 11px;font-size:10px;box-shadow:2px 2px 0 var(--ink)}
+.key.dark{background:var(--ink);color:var(--panel);box-shadow:3px 3px 0 rgba(20,20,20,.35)}
+.key.ghost{background:transparent;box-shadow:none}
+.key:disabled{opacity:.55;cursor:wait}
+.detectrow{display:flex;gap:8px;margin-top:9px;align-items:stretch}
+.detectrow .lcdline{flex:1;margin-top:0}
+.detectrow .key{min-height:0}
+.lcdline{background:var(--lcd);border:1.5px solid #6d7560;color:var(--lcd-ink);
+  font-family:var(--mono);font-size:11px;letter-spacing:.08em;padding:7px 10px;
+  box-shadow:inset 0 2px 5px rgba(34,39,29,.4);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.lcdline.loading{opacity:.72}
+.lcdline.error{background:#bd8a76;border-color:#7a4a38;color:#2a130c;box-shadow:inset 0 2px 5px rgba(42,19,12,.35)}
 
-        header p { color: var(--text-muted); margin-top: 6px; font-size: 0.95rem; }
+/* format key bank */
+.bank{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-top:8px}
+.fkey{background:var(--panel-2);border:1.5px solid var(--ink);min-height:52px;cursor:pointer;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;
+  font-family:var(--mono);font-size:11.5px;font-weight:700;letter-spacing:.06em;color:var(--ink);
+  box-shadow:3px 3px 0 var(--ink);user-select:none;padding:4px 2px;text-align:center}
+.fkey .dot{width:7px;height:7px;border-radius:50%!important;background:#a9a9a4;border:1px solid rgba(20,20,20,.4)}
+.fkey small{font-size:8.5px;font-weight:400;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.fkey.on{background:var(--ink);color:var(--panel);transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+.fkey.on .dot{background:var(--accent);border-color:var(--accent)}
+.fkey.on small{color:#b9b9b5}
+.fkey:active{transform:translate(2px,2px);box-shadow:1px 1px 0 var(--ink)}
+.rawrow{margin-top:9px}
+.rawrow select{width:100%;background:var(--panel-2);border:1.5px solid var(--ink);min-height:40px;
+  font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--ink);
+  padding:0 10px;cursor:pointer;box-shadow:3px 3px 0 var(--ink);appearance:none;-webkit-appearance:none;
+  background-image:linear-gradient(45deg,transparent 50%,var(--ink) 50%),linear-gradient(135deg,var(--ink) 50%,transparent 50%);
+  background-position:calc(100% - 17px) 55%,calc(100% - 11px) 55%;background-size:6px 6px;background-repeat:no-repeat}
+.rawrow select.on{border-color:var(--accent-deep);color:var(--accent-deep)}
 
-        .live-stats { display: flex; gap: 10px; flex-wrap: wrap; }
-        .mini-stat {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            padding: 8px 12px;
-            text-align: center;
-            min-width: 62px;
-        }
-        .mini-stat .v { font-size: 1.15rem; font-weight: 800; }
-        .mini-stat .l { font-size: 0.66rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; }
-        .mini-stat.s-queued .v { color: #7dc4ff; }
-        .mini-stat.s-running .v { color: var(--warn); }
-        .mini-stat.s-done .v { color: var(--ok); }
-        .mini-stat.s-error .v { color: var(--err); }
+/* option rows */
+.optrow{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+@media(max-width:520px){.optrow{grid-template-columns:1fr}}
+.field .lbl{display:block;margin-bottom:6px}
+.stepper{display:flex;align-items:stretch;border:1.5px solid var(--ink);background:var(--well);min-height:44px}
+.stepper button{width:42px;background:var(--surface);border:none;font-family:var(--mono);font-size:16px;font-weight:700;cursor:pointer;color:var(--ink);flex:none}
+.stepper button:first-child{border-right:1.5px solid var(--ink)}
+.stepper button:last-child{border-left:1.5px solid var(--ink)}
+.stepper input{flex:1;border:none;background:transparent;text-align:center;font-family:var(--mono);font-size:15px;font-weight:700;color:var(--ink);outline:none;min-width:0;-moz-appearance:textfield;appearance:textfield}
+.stepper input::-webkit-outer-spin-button,.stepper input::-webkit-inner-spin-button{-webkit-appearance:none;margin:0}
+.stepper input::placeholder{color:#9a9a94;font-size:11px;font-weight:400;letter-spacing:.1em}
+.miniwell{background:var(--well);border:1.5px solid var(--ink);min-height:44px;display:flex;align-items:center;padding:0 11px;
+  font-family:var(--mono);font-size:12.5px;color:var(--ink);box-shadow:inset 0 2px 0 rgba(20,20,20,.12)}
+input.miniwell{width:100%;outline:none}
+input.miniwell::placeholder{color:#9a9a94}
+.switchrow{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px;
+  border:1.5px solid var(--ink);background:var(--panel-2);padding:9px 11px}
+.switch{width:58px;height:28px;background:var(--well);border:1.5px solid var(--ink);position:relative;cursor:pointer;flex:none;padding:0;appearance:none;-webkit-appearance:none}
+.switch::after{content:"";position:absolute;top:2px;left:2px;width:24px;height:20px;background:var(--ink);transition:left .12s steps(3)}
+.switch.on::after{left:28px;background:var(--accent)}
+.accessrow{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}
+.accessrow .mini{flex:1;min-width:150px;border:1.5px dashed #8f8f8a;padding:8px 10px;font-family:var(--mono);font-size:10.5px;color:var(--muted);letter-spacing:.06em;
+  display:flex;align-items:center;gap:6px}
+.accessrow .mini b{color:var(--ink)}
+.accessrow label.mini{cursor:pointer}
+.accessrow .mini input.cf-input{flex:1;min-width:0;background:transparent;border:none;outline:none;font-family:var(--mono);font-size:10.5px;color:var(--ink)}
+.accessrow .mini input.cf-input::placeholder{color:#9a9a94}
 
-        .main-grid {
-            display: grid;
-            grid-template-columns: 1fr;
-            gap: 16px;
-            max-width: 100%;
-            min-width: 0;
-        }
+/* ---------- transport ---------- */
+.transport-key{width:100%;background:var(--accent);color:#fff;border:2px solid var(--ink);
+  min-height:64px;font-family:var(--mono);font-size:17px;font-weight:700;letter-spacing:.24em;
+  cursor:pointer;box-shadow:5px 5px 0 var(--ink);display:flex;align-items:center;justify-content:center;gap:12px}
+.transport-key:active{transform:translate(3px,3px);box-shadow:2px 2px 0 var(--ink)}
+.transport-key:disabled{opacity:.55;cursor:wait}
+.transport-key .tri{font-size:14px}
+.batch{margin-top:14px}
+.manifest{width:100%;background:var(--dark-2);color:#c9c9c4;border:1.5px solid var(--ink);padding:10px 12px;
+  font-family:var(--mono);font-size:11.5px;line-height:1.75;min-height:74px;box-shadow:inset 0 2px 8px rgba(0,0,0,.6);
+  resize:vertical;outline:none;caret-color:var(--accent);display:block}
+.manifest::placeholder{color:#6f6f6a}
+.batch .key{width:100%;margin-top:9px}
+.hint{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);text-transform:uppercase;margin-top:7px;line-height:1.7}
 
-        @media (min-width: 861px) {
-            .main-grid {
-                grid-template-columns: 1fr 320px;
-                gap: 18px;
-            }
-            .mobile-tabs, .mobile-tab-bar { display: none !important; }
-            .desktop-only { display: block; }
-            .mobile-only { display: none !important; }
-        }
+/* ---------- deck / jobs ---------- */
+.deckhead{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+#filters{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.chip{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;
+  border:1.5px solid var(--ink);background:var(--panel-2);padding:8px 11px;cursor:pointer;color:var(--ink)}
+.chip.on{background:var(--ink);color:var(--panel)}
+.chip .n{opacity:.6;font-weight:400}
+.deckhead .spacer{flex:1}
+.chip.clear{background:transparent;color:var(--accent-deep);border-color:var(--accent-deep)}
 
-        @media (max-width: 860px) {
-            .desktop-only { display: none !important; }
-            .mobile-only { display: block; }
-            .tab-panel { display: none; min-width: 0; width: 100%; }
-            .tab-panel.active { display: block; min-width: 0; width: 100%; }
-            .tab-scroll {
-                max-height: calc(100dvh - 210px);
-                padding-bottom: calc(92px + env(safe-area-inset-bottom));
-            }
-            .card { padding: 14px; max-width: 100%; overflow: hidden; width: 100%; box-sizing: border-box; flex-shrink: 1; min-width: 0; }
-            .job-item { padding: 10px; margin-bottom: 8px; }
-            .job-header { flex-direction: column; align-items: stretch; gap: 6px; }
-        }
+.track{border:1.5px solid var(--ink);background:var(--panel-2);margin-bottom:12px;position:relative;
+  transition:opacity .3s,transform .3s}
+.track::before{content:"+";position:absolute;bottom:4px;right:7px;font-family:var(--mono);color:var(--muted);font-size:11px}
+.track.removing{opacity:0;transform:translateX(20px)}
+.track .thead{display:flex;align-items:center;gap:9px;padding:9px 12px 0}
+.trkno{font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.14em;background:var(--ink);color:var(--panel);padding:2px 6px}
+.stamp{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.18em;text-transform:uppercase}
+.stamp.run{color:var(--accent-deep)} .stamp.done{color:var(--led-green)}
+.stamp.err{color:var(--led-red)} .stamp.queue{color:var(--muted)} .stamp.cancel{color:var(--muted)}
+.thead .ext{margin-left:auto;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
+.turl{font-family:var(--mono);font-size:12.5px;color:var(--ink-soft);padding:6px 12px 0;word-break:break-all;line-height:1.45}
+.turl b{color:var(--ink)}
+.meter{height:16px;margin:10px 12px 0;border:1.5px solid var(--ink);background:
+  repeating-linear-gradient(90deg,#c2c2bd 0 10px,#d8d8d3 10px 13px);position:relative}
+.meter i{position:absolute;inset:0;right:auto;background:
+  repeating-linear-gradient(90deg,var(--accent) 0 10px,rgba(255,74,0,.25) 10px 13px)}
+.meter.green i{background:repeating-linear-gradient(90deg,var(--led-green) 0 10px,rgba(46,139,87,.25) 10px 13px)}
+.meter.red i{background:repeating-linear-gradient(90deg,var(--led-red) 0 10px,rgba(207,53,39,.25) 10px 13px)}
+.meter.idle i{background:repeating-linear-gradient(90deg,#8f8f8a 0 10px,rgba(143,143,138,.25) 10px 13px)}
+.tread{display:flex;flex-wrap:wrap;gap:6px 16px;padding:8px 12px 0;font-family:var(--mono);font-size:11px;color:var(--ink-soft);letter-spacing:.05em}
+.tread .big{font-size:14px;font-weight:700;color:var(--ink)}
+.tread .warn{color:var(--led-red);font-weight:700}
+.ttags{display:flex;flex-wrap:wrap;gap:7px;padding:9px 12px 0}
+.ttag{font-family:var(--mono);font-size:10px;letter-spacing:.1em;border:1.5px solid var(--ink);padding:3px 8px;text-transform:uppercase;background:var(--panel)}
+.ttag.drive{border-style:dashed;color:var(--ink-soft)}
+.ttag a{color:var(--accent-deep);font-weight:700;text-decoration:none;border-bottom:1.5px solid var(--accent)}
+.tactions{display:flex;gap:8px;padding:11px 12px 12px}
+.tactions .key{min-height:38px;padding:0 13px;font-size:10px;box-shadow:2px 2px 0 var(--ink)}
+.track.cancelled{opacity:.62}
+.track.cancelled .turl{text-decoration:line-through}
+.empty-state{border:1.5px dashed var(--seam);padding:26px 14px;text-align:center;
+  font-family:var(--mono);font-size:11px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase;line-height:1.8}
 
-        .card {
-            background: var(--surface);
-            border: 1px solid var(--border);
-            border-radius: var(--radius);
-            padding: 18px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.45);
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            max-width: 100%;
-            overflow: hidden;
-            width: 100%;
-            box-sizing: border-box;
-            contain: layout style;
-        }
+/* ---------- service panel (dark band) ---------- */
+.service{background:var(--dark);color:var(--panel);border:1.5px solid var(--ink);padding:16px 16px 14px;box-shadow:6px 6px 0 rgba(20,20,20,.25);color-scheme:dark}
+.service .module-tag .name{color:var(--panel)}
+.service .module-tag .no{background:var(--accent);color:#fff}
+.service .module-tag .rule{border-top-color:var(--panel)}
+.service .lbl{color:#a9a9a4}.service .lbl b{color:var(--panel)}
+.svc-field{margin-bottom:13px}
+.svc-select,.svc-input{width:100%;background:var(--dark-2);border:1.5px solid #6f6f6a;color:var(--panel);
+  font-family:var(--mono);font-size:12.5px;min-height:44px;padding:0 11px}
+select.svc-select{appearance:none;-webkit-appearance:none;cursor:pointer;
+  background-image:linear-gradient(45deg,transparent 50%,var(--accent) 50%),linear-gradient(135deg,var(--accent) 50%,transparent 50%);
+  background-position:calc(100% - 18px) 55%,calc(100% - 12px) 55%;background-size:6px 6px;background-repeat:no-repeat}
+select.svc-select option{color:#141414;background:#e4e4e1}
+input.svc-input{outline:none}
+.parallel{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+.pkey{border:1.5px solid #6f6f6a;background:var(--dark-2);color:var(--panel);min-height:42px;
+  font-family:var(--mono);font-size:13px;font-weight:700;display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0}
+.pkey.on{background:var(--panel);color:var(--ink);border-color:var(--panel)}
+.patchrow{display:grid;grid-template-columns:1fr 22px 92px 30px;gap:7px;align-items:center;margin-bottom:7px}
+.patchrow input.dom,.patchrow input.pre{background:var(--dark-2);border:1.5px solid #6f6f6a;color:var(--panel);
+  font-family:var(--mono);font-size:12px;min-height:38px;padding:0 10px;width:100%;min-width:0;outline:none}
+.patchrow input.dom:focus,.patchrow input.pre:focus{border-color:var(--accent)}
+.patchrow .arr{font-family:var(--mono);color:var(--accent);text-align:center;font-weight:700}
+.patchrow .x{border:1.5px solid #6f6f6a;background:transparent;color:#a9a9a4;min-height:38px;font-family:var(--mono);cursor:pointer;font-size:12px;
+  display:flex;align-items:center;justify-content:center;padding:0}
+.patchrow.add{cursor:pointer}
+.patchrow.add .dom,.patchrow.add .pre{background:var(--dark-2);border:1.5px dashed #6f6f6a;color:#8a8a85;
+  font-family:var(--mono);font-size:12px;min-height:38px;display:flex;align-items:center;padding:0 10px}
+.patchrow.add .x{border-style:dashed}
+.savekey{width:100%;margin-top:5px;background:var(--panel);color:var(--ink);border:1.5px solid var(--panel);
+  min-height:50px;font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.22em;cursor:pointer;box-shadow:4px 4px 0 rgba(0,0,0,.5);text-transform:uppercase}
+.savekey:active{transform:translate(2px,2px);box-shadow:1px 1px 0 rgba(0,0,0,.5)}
+.savekey:disabled{opacity:.55;cursor:wait}
+.svc-note{font-family:var(--mono);font-size:9.5px;letter-spacing:.14em;color:#8a8a85;text-transform:uppercase;margin-top:11px;line-height:1.7}
+.svc-note b{color:var(--accent)}
+.service .hint{color:#8a8a85}
 
-        .card h2 {
-            font-size: 1.15rem;
-            font-weight: 700;
-            margin-bottom: 14px;
-            padding-bottom: 10px;
-            border-bottom: 1px solid var(--border);
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            color: #e8eaff;
-        }
+/* ---------- spec plate ---------- */
+.spec{border:1.5px solid var(--ink);background:var(--panel-2);padding:13px 14px 11px}
+.spec .big-nums{display:flex;gap:26px;margin-bottom:10px}
+.spec .big-nums .n{font-family:var(--mono);font-size:24px;font-weight:700}
+.spec .big-nums .c{font-family:var(--mono);font-size:9px;letter-spacing:.2em;color:var(--muted);text-transform:uppercase;margin-top:2px}
+.spec ul{list-style:none;columns:2;column-gap:26px;font-family:var(--mono);font-size:11.5px;line-height:2}
+@media(max-width:520px){.spec ul{columns:1}}
+.spec li{border-bottom:1px solid var(--hairline);display:flex;justify-content:space-between;gap:8px;break-inside:avoid}
+.spec li .b{font-size:9px;letter-spacing:.12em;color:var(--accent-deep);font-weight:700}
+.spec .more{font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);margin-top:9px;text-transform:uppercase}
 
-        .form-group { margin-bottom: 14px; }
+.footer{margin-top:16px;text-align:center;font-family:var(--mono);font-size:9.5px;letter-spacing:.18em;color:var(--muted);text-transform:uppercase;line-height:1.9}
 
-        label {
-            display: block;
-            margin-bottom: 6px;
-            color: var(--text-muted);
-            font-weight: 700;
-            font-size: 0.82rem;
-            text-transform: uppercase;
-            letter-spacing: 0.6px;
-        }
+/* ---------- toast ---------- */
+.toast{position:fixed;top:16px;left:50%;transform:translateX(-50%) translateY(-16px);
+  background:var(--ink);color:var(--panel);border:1.5px solid var(--ink);
+  box-shadow:5px 5px 0 rgba(20,20,20,.35);
+  font-family:var(--mono);font-size:12px;font-weight:700;letter-spacing:.08em;
+  padding:11px 16px;z-index:100;opacity:0;pointer-events:none;
+  transition:opacity .25s,transform .25s;max-width:92vw;text-align:center}
+.toast.visible{opacity:1;transform:translateX(-50%) translateY(0)}
+.toast.ok{border-left:9px solid var(--led-green)}
+.toast.err{border-left:9px solid var(--led-red)}
 
-        input[type="text"],
-        input[type="file"],
-        select,
-        textarea {
-            width: 100%;
-            padding: 12px;
-            background: rgba(0,0,0,0.25);
-            color: var(--text);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            font-size: 1rem;
-            transition: border-color 0.2s, box-shadow 0.2s;
-            min-height: 48px;
-            font-family: inherit;
-        }
-        textarea { resize: vertical; min-height: 96px; line-height: 1.4; }
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;
+  clip:rect(0,0,0,0);white-space:nowrap;border-width:0}
 
-        input[type="text"]:focus,
-        select:focus,
-        textarea:focus {
-            outline: none;
-            border-color: var(--accent);
-            box-shadow: 0 0 0 4px var(--glow);
-        }
-
-        .input-row { display: flex; gap: 10px; }
-        .input-row input[type="text"] { flex: 1; }
-
-        .icon-btn {
-            width: 48px;
-            height: 48px;
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            border-radius: 12px;
-            border: 1px solid var(--border);
-            background: rgba(0,0,0,0.25);
-            color: var(--text);
-            cursor: pointer;
-            font-size: 1.1rem;
-            transition: transform 0.15s, background 0.2s, box-shadow 0.2s;
-            flex-shrink: 0;
-        }
-        .icon-btn:active { transform: scale(0.96); background: rgba(255,255,255,0.08); }
-        .icon-btn:hover { border-color: var(--accent); }
-
-        .checkbox-row {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 12px;
-            background: rgba(0,0,0,0.25);
-            border: 1px solid var(--border);
-            border-radius: 12px;
-            min-height: 48px;
-        }
-        .checkbox-row input[type="checkbox"] {
-            width: 20px; height: 20px;
-            accent-color: var(--accent-2);
-            cursor: pointer;
-        }
-
-        .actions { display: flex; gap: 10px; margin-top: 4px; }
-
-        .btn {
-            flex: 1;
-            padding: 14px;
-            border: none;
-            border-radius: 12px;
-            font-size: 1rem;
-            font-weight: 800;
-            cursor: pointer;
-            color: white;
-            background: linear-gradient(135deg, var(--accent), var(--accent-2));
-            box-shadow: 0 10px 25px rgba(91,124,250,0.35);
-            transition: transform 0.15s, opacity 0.2s, box-shadow 0.2s;
-            min-height: 50px;
-        }
-        .btn:active { transform: translateY(1px); }
-        .btn:hover { opacity: 0.95; box-shadow: 0 14px 30px rgba(91,124,250,0.45); }
-        .btn:disabled { opacity: 0.6; cursor: not-allowed; }
-        .btn.secondary {
-            background: rgba(255,255,255,0.06);
-            box-shadow: none;
-            border: 1px solid var(--border);
-        }
-        .btn.danger {
-            background: linear-gradient(135deg, #f87171, #ef4444);
-            box-shadow: 0 10px 25px rgba(248,113,113,0.3);
-        }
-
-        .pill-btn {
-            padding: 8px 10px;
-            border-radius: 999px;
-            border: 1px solid var(--border);
-            background: rgba(0,0,0,0.25);
-            color: var(--text);
-            cursor: pointer;
-            font-weight: 700;
-            font-size: 0.82rem;
-            min-height: 38px;
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
-            transition: transform 0.12s, background 0.2s, border-color 0.2s;
-        }
-        .pill-btn:active { transform: scale(0.97); }
-        .pill-btn:hover { border-color: var(--accent); }
-        .pill-btn.danger:hover { border-color: var(--err); color: var(--err); }
-        .pill-btn.warn:hover { border-color: var(--warn); color: var(--warn); }
-
-        .detector {
-            background: rgba(0,0,0,0.25);
-            padding: 12px;
-            border-radius: 12px;
-            margin-top: 10px;
-            border: 1px solid var(--border);
-            min-height: 44px;
-        }
-        .detector-result {
-            margin-top: 8px;
-            padding: 10px;
-            background: rgba(0,0,0,0.35);
-            border-left: 4px solid var(--accent);
-            border-radius: 10px;
-            font-size: 0.95rem;
-        }
-        .detector-result.loading { border-left-color: var(--warn); }
-        .detector-result.error { border-left-color: var(--err); color: #ffdada; }
-        .detector-result.success { border-left-color: var(--ok); }
-
-        .hint { color: var(--text-muted); font-size: 0.82rem; margin-top: 6px; }
-
-        .jobs-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            gap: 10px;
-            margin-bottom: 12px;
-            flex-wrap: wrap;
-        }
-
-        .filters { display: flex; gap: 6px; flex-wrap: wrap; }
-        .filter-chip {
-            padding: 6px 12px;
-            border-radius: 999px;
-            border: 1px solid var(--border);
-            background: rgba(0,0,0,0.25);
-            color: var(--text-muted);
-            cursor: pointer;
-            font-weight: 700;
-            font-size: 0.78rem;
-            transition: all 0.15s;
-        }
-        .filter-chip.active { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: white; border-color: transparent; }
-        .filter-chip .count { opacity: 0.7; margin-left: 4px; }
-
-        .job-item {
-            background: rgba(0,0,0,0.25);
-            padding: 14px;
-            margin-bottom: 12px;
-            border-radius: 14px;
-            border: 1px solid var(--border);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
-            max-width: 100%;
-            overflow: hidden;
-            box-sizing: border-box;
-            transition: opacity 0.3s, transform 0.3s;
-            border-left: 4px solid var(--accent);
-        }
-        .job-item.removing { opacity: 0; transform: translateX(20px); }
-        .job-item.done { border-left-color: var(--ok); background: rgba(74,222,128,0.08); }
-        .job-item.error { border-left-color: var(--err); background: rgba(248,113,113,0.08); }
-        .job-item.running { border-left-color: var(--warn); background: rgba(251,191,36,0.08); }
-        .job-item.queued { border-left-color: #7dc4ff; }
-        .job-item.cancelled { border-left-color: var(--cancel); background: rgba(148,163,184,0.07); opacity: 0.75; }
-
-        .job-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 8px;
-            gap: 8px;
-            min-width: 0;
-        }
-
-        .job-status {
-            display: inline-block;
-            padding: 5px 10px;
-            border-radius: 999px;
-            font-size: 0.78rem;
-            font-weight: 800;
-            background: rgba(255,255,255,0.05);
-            color: var(--text);
-            border: 1px solid var(--border);
-            max-width: 100%;
-        }
-        .status-queued { color: #7dc4ff; border-color:#1f3050; background:#101730; }
-        .status-running { color: #ffd166; border-color:#2a2210; background:#151208; animation: pulse 1.4s infinite; }
-        .status-done { color: #4ade80; border-color:#0f2a1f; background:#0a1f16; }
-        .status-error { color: #f87171; border-color:#2a1215; background:#1f0a0d; }
-        .status-cancelled { color: #cbd5e1; border-color:#2a3038; background:#161a1f; }
-
-        @keyframes pulse {
-            0%,100% { opacity: 1; }
-            50% { opacity: 0.65; }
-        }
-
-        .progress-track {
-            margin-top: 10px;
-            height: 10px;
-            background: rgba(0,0,0,0.35);
-            border-radius: 999px;
-            overflow: hidden;
-            border: 1px solid var(--border);
-        }
-        .progress-fill {
-            height: 100%;
-            width: 0%;
-            background: linear-gradient(90deg, var(--accent), var(--accent-2));
-            border-radius: 999px;
-            transition: width 0.4s;
-            box-shadow: 0 0 18px var(--glow);
-        }
-
-        .job-url {
-            color: var(--accent);
-            word-break: break-all;
-            overflow-wrap: anywhere;
-            font-size: 0.88rem;
-            margin: 4px 0;
-            max-width: 100%;
-            display: block;
-        }
-        .job-meta { color: var(--text-muted); font-size: 0.85rem; margin-top: 6px; line-height: 1.4; word-break: break-word; }
-        .job-actions { margin-top: 10px; display: flex; gap: 8px; flex-wrap: wrap; }
-
-        .sidebar { display: flex; flex-direction: column; gap: 18px; }
-
-        .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 14px; }
-        .stat-box {
-            background: linear-gradient(135deg, rgba(26,42,107,0.7), rgba(60,31,122,0.7));
-            color: white;
-            padding: 14px;
-            border-radius: 14px;
-            text-align: center;
-            border: 1px solid var(--border);
-            box-shadow: 0 10px 25px rgba(0,0,0,0.35);
-        }
-        .stat-value { font-size: 1.6rem; font-weight: 800; }
-        .stat-label { font-size: 0.8rem; opacity: 0.9; margin-top: 2px; }
-
-        .extractors-list { max-height: 330px; overflow-y: auto; }
-        .extractor-item {
-            background: rgba(0,0,0,0.25);
-            padding: 12px;
-            margin-bottom: 10px;
-            border-radius: 12px;
-            border-left: 3px solid var(--accent);
-            border: 1px solid var(--border);
-            font-size: 0.9rem;
-        }
-        .extractor-name { font-weight: 700; color: var(--text); margin-bottom: 4px; }
-        .extractor-domains { color: var(--text-muted); font-size: 0.82rem; word-break: break-word; }
-
-        .badge {
-            display: inline-block;
-            padding: 3px 9px;
-            background: rgba(255,255,255,0.05);
-            color: var(--text);
-            border-radius: 999px;
-            font-size: 0.72rem;
-            font-weight: 700;
-            margin-right: 6px;
-            margin-top: 6px;
-            border: 1px solid var(--border);
-        }
-
-        .empty-state {
-            text-align: center;
-            padding: 28px 16px;
-            color: var(--text-muted);
-            background: rgba(0,0,0,0.25);
-            border-radius: 12px;
-            border: 1px dashed var(--border);
-        }
-
-        .toast {
-            position: fixed;
-            top: 16px;
-            left: 50%;
-            transform: translateX(-50%) translateY(-20px);
-            background: rgba(15,18,37,0.92);
-            color: var(--text);
-            border: 1px solid var(--border);
-            padding: 10px 16px;
-            border-radius: 14px;
-            box-shadow: 0 10px 30px rgba(0,0,0,0.55);
-            font-weight: 700;
-            font-size: 0.92rem;
-            z-index: 100;
-            opacity: 0;
-            pointer-events: none;
-            transition: opacity 0.25s, top 0.25s, transform 0.25s;
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            max-width: 90vw;
-        }
-        .toast.visible { opacity: 1; top: 18px; transform: translateX(-50%) translateY(0); }
-        .toast.ok { border-color: var(--ok); }
-        .toast.err { border-color: var(--err); }
-
-        .sr-only {
-            position: absolute;
-            width: 1px; height: 1px;
-            padding: 0; margin: -1px;
-            overflow: hidden;
-            clip: rect(0,0,0,0);
-            white-space: nowrap;
-            border-width: 0;
-        }
-
-        .mobile-tab-bar {
-            position: sticky;
-            bottom: 0; left: 0; right: 0;
-            background: rgba(7,10,20,0.85);
-            border-top: 1px solid var(--border);
-            display: flex;
-            gap: 6px;
-            padding: 10px 10px max(14px, env(safe-area-inset-bottom));
-            backdrop-filter: blur(12px);
-            -webkit-backdrop-filter: blur(12px);
-            z-index: 50;
-        }
-        .tab-btn {
-            flex: 1;
-            min-height: 48px;
-            border-radius: 12px;
-            border: 1px solid var(--border);
-            background: rgba(255,255,255,0.05);
-            color: var(--text);
-            font-weight: 700;
-            font-size: 0.92rem;
-            cursor: pointer;
-        }
-        .tab-btn.active {
-            background: linear-gradient(135deg, var(--accent), var(--accent-2));
-            color: white;
-            border-color: transparent;
-        }
-        .tab-btn .dot {
-            display: inline-block;
-            width: 7px; height: 7px;
-            border-radius: 50%;
-            background: var(--warn);
-            margin-left: 6px;
-            vertical-align: middle;
-        }
-
-        .tab-scroll {
-            max-height: calc(100dvh - 220px);
-            overflow-y: auto;
-            overflow-x: hidden;
-            -webkit-overflow-scrolling: touch;
-            overscroll-behavior: contain;
-            padding-right: 4px;
-        }
-
-        .drop-hint {
-            border: 2px dashed var(--accent) !important;
-            background: rgba(122,163,255,0.12) !important;
-        }
-    </style>
+@media(prefers-reduced-motion:reduce){
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  html{scroll-behavior:auto}
+}
+</style>
 </head>
 <body>
-    <div class="container">
-        <header>
-            <div>
-                <h1>🎬 AIO Downloader</h1>
-                <p>Download videos with site detection, aria2 acceleration, and cookie support.</p>
-            </div>
-            <div class="live-stats" id="liveStats">
-                <div class="mini-stat s-queued"><div class="v" id="stQueued">0</div><div class="l">Queued</div></div>
-                <div class="mini-stat s-running"><div class="v" id="stRunning">0</div><div class="l">Active</div></div>
-                <div class="mini-stat s-done"><div class="v" id="stDone">0</div><div class="l">Done</div></div>
-                <div class="mini-stat s-error"><div class="v" id="stError">0</div><div class="l">Failed</div></div>
-            </div>
-        </header>
+<div class="chassis">
+  <span class="screw tl"></span><span class="screw tr"></span><span class="screw bl"></span><span class="screw br"></span>
 
-        <div class="main-grid">
-            <div>
-                <div class="mobile-tabs">
-                    <div class="mobile-tab-bar">
-                        <button class="tab-btn active" data-tab="download">Download</button>
-                        <button class="tab-btn" data-tab="queue">Queue<span class="dot" id="queueDot" style="display:none"></span></button>
-                        <button class="tab-btn" data-tab="sites">Sites</button>
-                    </div>
-                </div>
-
-                <div id="tab-download" class="tab-panel active">
-                    <div class="card">
-                        <h2>📥 Download</h2>
-                        <form id="downloadForm" onsubmit="return false;">
-                            <div class="form-group">
-                                <label for="url">Video URL <span style="font-weight:500;text-transform:none;letter-spacing:0;">(or paste / drop a list below)</span></label>
-                                <div class="input-row">
-                                    <input type="text" id="url" name="url" placeholder="https://youtube.com/watch?v=..." autocomplete="off">
-                                    <button type="button" class="icon-btn" id="pasteBtn" aria-label="Paste from clipboard" title="Paste">📋</button>
-                                </div>
-                                <div class="detector">
-                                    <button type="button" class="icon-btn" id="detectBtn" aria-label="Detect site" title="Detect site" style="width:auto;padding:10px 14px;font-size:0.9rem;">
-                                        🔍 Detect Site
-                                    </button>
-                                    <div id="detectorResult" class="sr-only" aria-live="polite"></div>
-                                </div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="format">Format</label>
-                                <select id="format" name="format">
-                                    <option value="" selected>Auto — site rule or Best</option>
-                                    <option value="best">Best Quality</option>
-                                    <option value="1080p">1080p</option>
-                                    <option value="720p">720p</option>
-                                    <option value="480p">480p</option>
-                                    <option value="audio">Audio Only (MP3)</option>
-                                    <option value="bestvideo+bestaudio/best">Best Video + Audio (raw)</option>
-                                    <option value="bestaudio">Audio Stream Only (no convert)</option>
-                                    <option value="worst">Lowest Quality</option>
-                                </select>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="playlistCap">Playlist Limit <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional)</span></label>
-                                <input type="number" id="playlistCap" name="playlist_cap" min="1" step="1" placeholder="e.g. 10">
-                                <div class="hint">For playlist URLs: download at most this many items. A failing item won't stop the rest, and items already downloaded are skipped on re-runs.</div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="driveFolderOverride">Drive Folder <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional override)</span></label>
-                                <input type="text" id="driveFolderOverride" name="gdrive_folder" placeholder="Folder name or folder ID" autocomplete="off">
-                                <div class="hint">Where this download uploads in Google Drive. Empty = your default from Drive Settings below.</div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="cookies">Cookies File <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional)</span></label>
-                                <input type="file" id="cookies" name="cookies" accept=".txt">
-                                <div class="hint">Use for Instagram, private videos, or login-gated sites.</div>
-                            </div>
-
-                            <div class="form-group">
-                                <label for="cfClearance">Cloudflare cf_clearance <span style="font-weight:500;text-transform:none;letter-spacing:0;">(optional)</span></label>
-                                <input type="text" id="cfClearance" name="cf_clearance" placeholder="paste cf_clearance cookie value" autocomplete="off">
-                                <div class="hint">Only needed when Cloudflare blocks this server's IP (e.g. streamrizz). Grab it from your browser: DevTools → Application → Cookies → streamrizz.com → copy the <code>cf_clearance</code> value.</div>
-                            </div>
-
-                            <div class="form-group">
-                                <div class="checkbox-row">
-                                    <input type="checkbox" id="useAria2" name="useAria2">
-                                    <label for="useAria2" style="margin:0;color:var(--text);text-transform:none;letter-spacing:0;font-weight:700;">Use aria2 acceleration</label>
-                                </div>
-                                <div class="hint">Faster segmented downloads when aria2c is running.</div>
-                            </div>
-
-                            <div class="actions">
-                                <button type="button" id="downloadBtn" class="btn">Download</button>
-                            </div>
-
-                            <div style="margin-top:18px;border-top:1px solid var(--border);padding-top:16px;">
-                                <label for="batchUrls">Batch — one link per line (or comma / space separated)</label>
-                                <textarea id="batchUrls" name="batchUrls" rows="4" placeholder="https://youtube.com/watch?v=aaa&#10;https://youtu.be/bbb&#10;https://tiktok.com/@user/video/ccc"></textarea>
-                                <div class="hint">Uses the Format and aria2 settings above. Same cookies file applies to all links.</div>
-                                <div class="actions">
-                                    <button type="button" id="batchBtn" class="btn secondary">Add to Queue</button>
-                                </div>
-                            </div>
-                        </form>
-                    </div>
-
-                    <div class="card" style="margin-top:16px;">
-                        <h2>⚙️ Drive Settings</h2>
-                        <div class="form-group">
-                            <label for="driveAccountSelect">Upload Account</label>
-                            <select id="driveAccountSelect"></select>
-                            <div class="hint">Accounts are added on this machine only — your token never leaves this device. Add one in a terminal: <code>gdrive_upload.py add-account &lt;name&gt;</code></div>
-                        </div>
-                        <div class="form-group">
-                            <label for="driveFolderInput">Default Upload Folder</label>
-                            <input type="text" id="driveFolderInput" placeholder="Folder name (e.g. AIO Downloads) or folder ID" autocomplete="off">
-                            <div class="hint">A name is found — or created — in the active account's Drive. An ID is used as-is (checked first).</div>
-                        </div>
-                        <div class="form-group">
-                            <label for="maxParallelSelect">Parallel Downloads</label>
-                            <select id="maxParallelSelect">
-                                <option value="1">1 at a time</option>
-                                <option value="2">2 at once</option>
-                                <option value="3">3 at once</option>
-                                <option value="4">4 at once</option>
-                            </select>
-                            <div class="hint">How many downloads run at the same time. Raising it applies right away; lowering it applies as running jobs finish.</div>
-                        </div>
-                        <div class="form-group">
-                            <label>Site Rules — format per site</label>
-                            <div id="siteRulesList"></div>
-                            <div class="actions" style="margin-top:8px;">
-                                <button type="button" id="addRuleBtn" class="btn secondary">+ Add Rule</button>
-                            </div>
-                            <datalist id="presetList">
-                                <option value="best"></option>
-                                <option value="1080p"></option>
-                                <option value="720p"></option>
-                                <option value="480p"></option>
-                                <option value="audio"></option>
-                            </datalist>
-                            <div class="hint">When a download's site matches a rule, that format is used — unless you picked a format yourself for that download. Values: a preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp selector.</div>
-                        </div>
-                        <div class="actions">
-                            <button type="button" id="saveSettingsBtn" class="btn secondary">Save Settings</button>
-                        </div>
-                        <div class="hint" id="driveSettingsInfo" style="margin-top:10px;"></div>
-                    </div>
-                </div>
-
-                <div id="tab-queue" class="tab-panel">
-                    <div class="card tab-scroll">
-                        <div class="jobs-header">
-                            <h2 style="margin:0;border:none;padding:0;">📋 Queue</h2>
-                            <button type="button" class="pill-btn danger" id="clearBtn">Clear All</button>
-                        </div>
-                        <div class="filters" id="filters">
-                            <button class="filter-chip active" data-filter="all">All <span class="count" id="cAll">0</span></button>
-                            <button class="filter-chip" data-filter="active">Active <span class="count" id="cActive">0</span></button>
-                            <button class="filter-chip" data-filter="done">Done <span class="count" id="cDone">0</span></button>
-                            <button class="filter-chip" data-filter="error">Failed <span class="count" id="cError">0</span></button>
-                        </div>
-                        <div id="jobsList" style="margin-top:12px;"></div>
-                    </div>
-                </div>
-
-                <div id="tab-sites" class="tab-panel">
-                    <div class="card tab-scroll">
-                        <h2 style="font-size:1.05rem;">🌐 Supported Sites</h2>
-                        <div id="extractorsStats" class="stats"></div>
-                        <div class="extractors-list" id="extractorsList"></div>
-                    </div>
-                </div>
-            </div>
-
-            <div class="sidebar desktop-only">
-                <div class="card">
-                    <h2 style="font-size:1.05rem;">🌐 Supported Sites</h2>
-                    <div id="extractorsStatsDesktop" class="stats"></div>
-                    <div class="extractors-list" id="extractorsListDesktop"></div>
-                </div>
-            </div>
-        </div>
+  <!-- ===== HEADER PLATE ===== -->
+  <div class="plate">
+    <div class="brand">
+      <div class="wordmark">aio <em>downloader</em></div>
+      <div class="model"><span class="tag">DL-01</span>FIELD DOWNLOADER · YT-DLP ENGINE</div>
+      <div class="sub">1,000+ sites · downloads to this machine · uploads to your drive</div>
+      <div class="power"><span class="led pulse"></span>ON AIR — ENGINE RUNNING</div>
     </div>
+    <div class="lcd" role="status" aria-label="Queue counters">
+      <div class="row">
+        <div class="cell"><div class="num" id="stQueued">00</div><div class="cap">Queued</div></div>
+        <div class="cell"><div class="num" id="stRunning">00</div><div class="cap">Active</div></div>
+        <div class="cell"><div class="num" id="stDone">00</div><div class="cap">Done</div></div>
+        <div class="cell"><div class="num" id="stError">00</div><div class="cap">Failed</div></div>
+      </div>
+      <div class="foot"><span id="lcdParallel">PARALLEL ×2</span><span id="lcdDrive">DRIVE: —</span></div>
+    </div>
+  </div>
 
-    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <div class="grid">
 
-    <script>
-        const API_BASE = '/api';
-        const els = {
-            url: document.getElementById('url'),
-            format: document.getElementById('format'),
-            playlistCap: document.getElementById('playlistCap'),
-            driveFolderOverride: document.getElementById('driveFolderOverride'),
-            driveAccountSelect: document.getElementById('driveAccountSelect'),
-            driveFolderInput: document.getElementById('driveFolderInput'),
-            maxParallelSelect: document.getElementById('maxParallelSelect'),
-            siteRulesList: document.getElementById('siteRulesList'),
-            addRuleBtn: document.getElementById('addRuleBtn'),
-            saveSettingsBtn: document.getElementById('saveSettingsBtn'),
-            driveSettingsInfo: document.getElementById('driveSettingsInfo'),
-            cookies: document.getElementById('cookies'),
-            cfClearance: document.getElementById('cfClearance'),
-            useAria2: document.getElementById('useAria2'),
-            downloadBtn: document.getElementById('downloadBtn'),
-            batchBtn: document.getElementById('batchBtn'),
-            batchUrls: document.getElementById('batchUrls'),
-            pasteBtn: document.getElementById('pasteBtn'),
-            detectBtn: document.getElementById('detectBtn'),
-            detectorResult: document.getElementById('detectorResult'),
-            jobsList: document.getElementById('jobsList'),
-            clearBtn: document.getElementById('clearBtn'),
-            filters: document.getElementById('filters'),
-            refreshBtn: null,
-            extractorsStats: document.getElementById('extractorsStats'),
-            extractorsList: document.getElementById('extractorsList'),
-            extractorsStatsDesktop: document.getElementById('extractorsStatsDesktop'),
-            extractorsListDesktop: document.getElementById('extractorsListDesktop'),
-            toast: document.getElementById('toast'),
-            stQueued: document.getElementById('stQueued'),
-            stRunning: document.getElementById('stRunning'),
-            stDone: document.getElementById('stDone'),
-            stError: document.getElementById('stError'),
-            queueDot: document.getElementById('queueDot'),
-        };
+    <form id="downloadForm" onsubmit="return false;">
+    <!-- ===== 01 INPUT ===== -->
+    <section class="module m-input">
+      <div class="module-tag"><span class="no">01</span><span class="name">Input</span><span class="rule"></span><span class="plus">+</span></div>
 
-        let currentFilter = 'all';
-        let jobEls = {};            // jobid -> DOM node (keyed rendering)
-        let lastStatuses = {};      // jobid -> status (to detect transitions)
-        let pendingBanners = {};    // jobid -> true when a finish toast is pending
+      <label class="lbl" for="url"><b>Signal in</b> — video URL</label>
+      <div class="slot" style="margin-top:6px">
+        <div class="well"><input id="url" type="text" placeholder="https://youtube.com/watch?v=..." autocomplete="off"></div>
+        <button class="key" type="button" id="pasteBtn" aria-label="Paste from clipboard" title="Paste from clipboard">Paste</button>
+      </div>
+      <div class="detectrow">
+        <div id="detectorResult" class="lcdline" aria-live="polite">▸ AWAITING SIGNAL — PASTE A URL, HIT DETECT</div>
+        <button class="key small" type="button" id="detectBtn" aria-label="Detect site" title="Detect site">Detect</button>
+      </div>
 
-        let toastTimer = null;
-        function showToast(message, kind = '') {
-            if (!els.toast) return;
-            els.toast.textContent = message;
-            els.toast.className = 'toast visible ' + kind;
-            clearTimeout(toastTimer);
-            toastTimer = setTimeout(() => els.toast.className = 'toast ' + kind, 2400);
+      <div style="margin-top:14px">
+        <span class="lbl"><b>Format</b> — quality keys</span>
+        <div class="bank" id="bank">
+          <button class="fkey on" type="button" data-fmt=""><span class="dot"></span>AUTO<small>site rule</small></button>
+          <button class="fkey" type="button" data-fmt="best"><span class="dot"></span>BEST<small>max</small></button>
+          <button class="fkey" type="button" data-fmt="1080p"><span class="dot"></span>1080<small>full hd</small></button>
+          <button class="fkey" type="button" data-fmt="720p"><span class="dot"></span>720<small>hd</small></button>
+          <button class="fkey" type="button" data-fmt="480p"><span class="dot"></span>480<small>sd</small></button>
+          <button class="fkey" type="button" data-fmt="audio"><span class="dot"></span>AUDIO<small>mp3</small></button>
+        </div>
+        <select id="format" class="sr-only" aria-label="Format">
+          <option value="" selected>Auto — site rule or Best</option>
+          <option value="best">Best Quality</option>
+          <option value="1080p">1080p</option>
+          <option value="720p">720p</option>
+          <option value="480p">480p</option>
+          <option value="audio">Audio Only (MP3)</option>
+          <option value="bestvideo+bestaudio/best">Best Video + Audio (raw)</option>
+          <option value="bestaudio">Audio Stream Only (no convert)</option>
+          <option value="worst">Lowest Quality</option>
+        </select>
+        <div class="rawrow">
+          <select id="formatRaw" aria-label="Raw yt-dlp format selector">
+            <option value="">Raw selector — off</option>
+            <option value="bestvideo+bestaudio/best">Raw: best video + audio</option>
+            <option value="bestaudio">Raw: audio stream only (no convert)</option>
+            <option value="worst">Raw: lowest quality</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="optrow">
+        <div class="field">
+          <label class="lbl" for="playlistCap"><b>Playlist cap</b> — items max</label>
+          <div class="stepper">
+            <button type="button" id="capDown" aria-label="Decrease playlist cap">−</button>
+            <input type="number" id="playlistCap" min="1" step="1" placeholder="NO CAP">
+            <button type="button" id="capUp" aria-label="Increase playlist cap">+</button>
+          </div>
+          <div class="hint">Playlists: at most this many items. A failing item won't stop the rest; downloaded items are skipped on re-runs.</div>
+        </div>
+        <div class="field">
+          <label class="lbl" for="driveFolderOverride"><b>Drive folder</b> — override</label>
+          <input type="text" id="driveFolderOverride" class="miniwell" placeholder="default — from service panel" autocomplete="off">
+          <div class="hint">Where this download uploads. Empty = the default set in the service panel below.</div>
+        </div>
+      </div>
+
+      <div class="switchrow">
+        <span class="lbl" style="color:var(--ink)"><b>aria2 boost</b> — segmented download</span>
+        <input type="checkbox" id="useAria2" class="sr-only">
+        <button class="switch" type="button" id="aria2Switch" role="switch" aria-checked="false" aria-label="Use aria2 acceleration" title="aria2 acceleration"></button>
+      </div>
+      <div class="hint">Faster segmented downloads when aria2c is running.</div>
+
+      <div class="accessrow">
+        <label class="mini" for="cookies">COOKIES · <b id="cookiesName">none loaded</b> — tap to add .txt</label>
+        <input type="file" id="cookies" accept=".txt" class="sr-only">
+        <div class="mini">CF_CLEARANCE: <input type="text" id="cfClearance" class="cf-input" placeholder="only if blocked" autocomplete="off"></div>
+      </div>
+      <div class="hint">Cookies: for Instagram, private videos, or login-gated sites. cf_clearance: only when Cloudflare blocks this server's IP — copy the value from your browser's cookies for that site.</div>
+    </section>
+
+    <!-- ===== 02 TRANSPORT ===== -->
+    <section class="module m-transport">
+      <div class="module-tag"><span class="no">02</span><span class="name">Transport</span><span class="rule"></span><span class="plus">+</span></div>
+      <button class="transport-key" type="button" id="downloadBtn"><span class="tri">▼</span><span id="dlLabel">DOWNLOAD</span></button>
+      <div class="batch">
+        <label class="lbl" for="batchUrls"><b>Batch manifest</b> — one link per line</label>
+        <textarea id="batchUrls" class="manifest" style="margin-top:6px" rows="4" placeholder="https://youtube.com/watch?v=aaa&#10;https://youtu.be/bbb&#10;https://tiktok.com/@user/video/ccc"></textarea>
+        <div class="hint">Uses the format, playlist cap and aria2 settings above. Same cookies file applies to all links.</div>
+        <button class="key dark" type="button" id="batchBtn"><span id="batchLabel">+ Add to queue</span></button>
+      </div>
+    </section>
+    </form>
+
+    <!-- ===== 03 DECK ===== -->
+    <section class="module m-deck">
+      <div class="module-tag"><span class="no">03</span><span class="name">Queue — Deck</span><span class="rule"></span><span class="plus">+</span></div>
+      <div class="deckhead">
+        <div id="filters">
+          <button class="chip on" type="button" data-filter="all">All <span class="n" id="cAll">0</span></button>
+          <button class="chip" type="button" data-filter="active">Active <span class="n" id="cActive">0</span></button>
+          <button class="chip" type="button" data-filter="done">Done <span class="n" id="cDone">0</span></button>
+          <button class="chip" type="button" data-filter="error">Failed <span class="n" id="cError">0</span></button>
+        </div>
+        <span class="spacer"></span>
+        <button class="chip clear" type="button" id="clearBtn">Clear all</button>
+      </div>
+      <div id="jobsList"></div>
+    </section>
+
+    <!-- ===== 04 SERVICE PANEL ===== -->
+    <section class="m-service">
+      <div class="service">
+        <div class="module-tag"><span class="no">04</span><span class="name">Service Panel</span><span class="rule"></span><span class="plus">+</span></div>
+
+        <div class="svc-field">
+          <label class="lbl" for="driveAccountSelect"><b>Drive upload account</b></label>
+          <select id="driveAccountSelect" class="svc-select" style="margin-top:6px"></select>
+          <div class="hint">Accounts live on this machine only — your token never leaves this device. Add one in a terminal: gdrive_upload.py add-account &lt;name&gt;</div>
+        </div>
+
+        <div class="svc-field">
+          <label class="lbl" for="driveFolderInput"><b>Default upload folder</b> — name or ID</label>
+          <input type="text" id="driveFolderInput" class="svc-input" style="margin-top:6px" placeholder="e.g. AIO Downloads — or a folder ID" autocomplete="off">
+          <div class="hint">A name is found — or created — in the active account's Drive. An ID is used as-is (checked first).</div>
+        </div>
+
+        <div class="svc-field">
+          <span class="lbl"><b>Parallel downloads</b> — slots</span>
+          <select id="maxParallelSelect" class="sr-only" aria-label="Parallel downloads">
+            <option value="1">1 at a time</option>
+            <option value="2">2 at once</option>
+            <option value="3">3 at once</option>
+            <option value="4">4 at once</option>
+          </select>
+          <div class="parallel" id="parallelKeys" style="margin-top:6px">
+            <button class="pkey" type="button" data-val="1">1</button>
+            <button class="pkey" type="button" data-val="2">2</button>
+            <button class="pkey" type="button" data-val="3">3</button>
+            <button class="pkey" type="button" data-val="4">4</button>
+          </div>
+          <div class="hint">Raising applies right away; lowering applies as running jobs finish.</div>
+        </div>
+
+        <div class="svc-field">
+          <span class="lbl"><b>Site rules</b> — format per site</span>
+          <div id="siteRulesList" style="margin-top:7px"></div>
+          <div class="patchrow add" id="addRuleBtn" role="button" tabindex="0" title="Add a site rule">
+            <span class="dom">domain.com</span><span class="arr">→</span><span class="pre">preset</span><span class="x">+</span>
+          </div>
+          <datalist id="presetList">
+            <option value="best"></option>
+            <option value="1080p"></option>
+            <option value="720p"></option>
+            <option value="480p"></option>
+            <option value="audio"></option>
+          </datalist>
+          <div class="hint">A matching rule sets the format — unless you picked one yourself for that download. Values: a preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp selector.</div>
+        </div>
+
+        <button class="savekey" type="button" id="saveSettingsBtn">Save settings</button>
+        <div class="svc-note" id="driveSettingsInfo">▸ uploads go to: —</div>
+        <div class="svc-note">▸ tokens live on this machine only — never in the repo, never uploaded</div>
+      </div>
+    </section>
+
+    <!-- ===== 05 SPEC PLATE ===== -->
+    <section class="module m-spec">
+      <div class="module-tag"><span class="no">05</span><span class="name">Spec — Supported Sites</span><span class="rule"></span><span class="plus">+</span></div>
+      <div class="spec">
+        <div class="big-nums">
+          <div><div class="n" id="specExtractors">–</div><div class="c">Extractors</div></div>
+          <div><div class="n" id="specDomains">–</div><div class="c">Domains tuned</div></div>
+          <div><div class="n">1,000+</div><div class="c">Via yt-dlp</div></div>
+        </div>
+        <ul id="extractorsList"></ul>
+        <div class="more">+ every other site yt-dlp knows — if it plays in a browser, this machine can pull it</div>
+      </div>
+    </section>
+
+  </div><!-- /grid -->
+
+  <div class="footer">AIO Downloader DL-01 · self-hosted · no tracking<br>Instrument language after teenage engineering — Refero Styles</div>
+</div><!-- /chassis -->
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+    const API_BASE = '/api';
+    const RAW_FORMATS = ['bestvideo+bestaudio/best', 'bestaudio', 'worst'];
+    const els = {
+        url: document.getElementById('url'),
+        format: document.getElementById('format'),
+        formatRaw: document.getElementById('formatRaw'),
+        playlistCap: document.getElementById('playlistCap'),
+        driveFolderOverride: document.getElementById('driveFolderOverride'),
+        driveAccountSelect: document.getElementById('driveAccountSelect'),
+        driveFolderInput: document.getElementById('driveFolderInput'),
+        maxParallelSelect: document.getElementById('maxParallelSelect'),
+        parallelKeys: document.getElementById('parallelKeys'),
+        siteRulesList: document.getElementById('siteRulesList'),
+        addRuleBtn: document.getElementById('addRuleBtn'),
+        saveSettingsBtn: document.getElementById('saveSettingsBtn'),
+        driveSettingsInfo: document.getElementById('driveSettingsInfo'),
+        cookies: document.getElementById('cookies'),
+        cookiesName: document.getElementById('cookiesName'),
+        cfClearance: document.getElementById('cfClearance'),
+        useAria2: document.getElementById('useAria2'),
+        aria2Switch: document.getElementById('aria2Switch'),
+        downloadBtn: document.getElementById('downloadBtn'),
+        dlLabel: document.getElementById('dlLabel'),
+        batchBtn: document.getElementById('batchBtn'),
+        batchLabel: document.getElementById('batchLabel'),
+        batchUrls: document.getElementById('batchUrls'),
+        pasteBtn: document.getElementById('pasteBtn'),
+        detectBtn: document.getElementById('detectBtn'),
+        detectorResult: document.getElementById('detectorResult'),
+        jobsList: document.getElementById('jobsList'),
+        clearBtn: document.getElementById('clearBtn'),
+        filters: document.getElementById('filters'),
+        specExtractors: document.getElementById('specExtractors'),
+        specDomains: document.getElementById('specDomains'),
+        extractorsList: document.getElementById('extractorsList'),
+        toast: document.getElementById('toast'),
+        stQueued: document.getElementById('stQueued'),
+        stRunning: document.getElementById('stRunning'),
+        stDone: document.getElementById('stDone'),
+        stError: document.getElementById('stError'),
+        lcdParallel: document.getElementById('lcdParallel'),
+        lcdDrive: document.getElementById('lcdDrive'),
+    };
+
+    let currentFilter = 'all';
+    let jobEls = {};            // jobid -> DOM node (keyed rendering)
+    let lastStatuses = {};      // jobid -> status (to detect transitions)
+
+    let toastTimer = null;
+    function showToast(message, kind = '') {
+        if (!els.toast) return;
+        els.toast.textContent = message;
+        els.toast.className = 'toast visible ' + kind;
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => els.toast.className = 'toast ' + kind, 2400);
+    }
+
+    function setDetector(text, state = '') {
+        els.detectorResult.textContent = text;
+        els.detectorResult.className = 'lcdline ' + state;
+    }
+
+    function truncateUrl(url, length = 72) {
+        return url.length > length ? url.substring(0, length) + '…' : url;
+    }
+
+    function escapeHtml(s) {
+        return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+    }
+
+    // ----- Format key bank + raw selector (hidden #format select is the source of truth) -----
+    function refreshFormatUI() {
+        const v = els.format.value;
+        document.querySelectorAll('.fkey').forEach(k => k.classList.toggle('on', k.dataset.fmt === v));
+        els.formatRaw.value = RAW_FORMATS.includes(v) ? v : '';
+        els.formatRaw.classList.toggle('on', RAW_FORMATS.includes(v));
+    }
+    document.querySelectorAll('.fkey').forEach(k => k.addEventListener('click', () => {
+        els.format.value = k.dataset.fmt;
+        refreshFormatUI();
+    }));
+    els.formatRaw.addEventListener('change', () => {
+        if (els.formatRaw.value) els.format.value = els.formatRaw.value;
+        refreshFormatUI();
+    });
+
+    // ----- Playlist cap stepper -----
+    function stepCap(delta) {
+        const cur = parseInt(els.playlistCap.value, 10);
+        if (isNaN(cur)) { if (delta > 0) els.playlistCap.value = 10; return; }
+        const next = cur + delta;
+        els.playlistCap.value = next < 1 ? '' : next;
+    }
+    document.getElementById('capUp').addEventListener('click', () => stepCap(1));
+    document.getElementById('capDown').addEventListener('click', () => stepCap(-1));
+
+    // ----- aria2 switch -----
+    function refreshAria2UI() {
+        els.aria2Switch.classList.toggle('on', els.useAria2.checked);
+        els.aria2Switch.setAttribute('aria-checked', els.useAria2.checked ? 'true' : 'false');
+    }
+    els.aria2Switch.addEventListener('click', () => { els.useAria2.checked = !els.useAria2.checked; refreshAria2UI(); });
+
+    // ----- Cookies label -----
+    function refreshCookiesLabel() {
+        els.cookiesName.textContent = els.cookies.files && els.cookies.files[0] ? els.cookies.files[0].name : 'none loaded';
+    }
+    els.cookies.addEventListener('change', refreshCookiesLabel);
+
+    // ----- Batch label -----
+    function updateBatchLabel() {
+        const raw = els.batchUrls.value.trim();
+        const n = raw ? raw.split(/[\n,]+|\s+/).map(s => s.trim()).filter(Boolean).length : 0;
+        els.batchLabel.textContent = n > 0 ? `+ Add all ${n} to queue` : '+ Add to queue';
+    }
+    els.batchUrls.addEventListener('input', updateBatchLabel);
+
+    // ----- Download actions -----
+    async function downloadVideo() {
+        const url = els.url.value.trim();
+        if (!url) { showToast('Please enter a URL'); els.url.focus(); return; }
+        const formData = new FormData();
+        formData.append('url', url);
+        formData.append('format', els.format.value);
+        if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
+        if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
+        formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
+        if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
+        if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
+
+        els.downloadBtn.disabled = true;
+        els.dlLabel.textContent = 'QUEUING…';
+        try {
+            const response = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
+            if (!response.ok) { const d = await response.json().catch(()=>({})); throw new Error(d.error || 'Download request failed'); }
+            const data = await response.json();
+            showToast(`Queued • ${data.job_id.slice(0,8)}`, 'ok');
+            document.getElementById('downloadForm').reset();
+            refreshFormatUI(); refreshAria2UI(); refreshCookiesLabel(); updateBatchLabel();
+            setDetector('▸ AWAITING SIGNAL — PASTE A URL, HIT DETECT', '');
+            switchTab('queue');
+        } catch (error) {
+            showToast(`Error: ${error.message}`, 'err');
+        } finally {
+            els.downloadBtn.disabled = false;
+            els.dlLabel.textContent = 'DOWNLOAD';
+        }
+    }
+
+    async function batchDownload() {
+        const raw = els.batchUrls.value.trim();
+        if (!raw) { showToast('Paste at least one link'); els.batchUrls.focus(); return; }
+        const formData = new FormData();
+        formData.append('urls', raw);
+        formData.append('format', els.format.value);
+        if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
+        if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
+        formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
+        if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
+        if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
+
+        els.batchBtn.disabled = true;
+        els.batchLabel.textContent = 'Queuing…';
+        try {
+            const response = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
+            if (!response.ok) { const d = await response.json().catch(()=>({})); throw new Error(d.error || 'Batch request failed'); }
+            const data = await response.json();
+            const n = data.job_ids ? data.job_ids.length : 1;
+            showToast(`Queued ${n} link${n > 1 ? 's' : ''}`, 'ok');
+            els.batchUrls.value = '';
+            updateBatchLabel();
+            switchTab('queue');
+        } catch (error) {
+            showToast(`Error: ${error.message}`, 'err');
+        } finally {
+            els.batchBtn.disabled = false;
+            updateBatchLabel();
+        }
+    }
+
+    async function detectExtractor() {
+        const url = els.url.value.trim();
+        if (!url) { showToast('Paste a URL first'); els.url.focus(); return; }
+        setDetector('▸ DETECTING…', 'loading');
+        try {
+            const response = await fetch(`${API_BASE}/detect`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url })
+            });
+            if (!response.ok) throw new Error('No suitable extractor found');
+            const data = await response.json();
+            let line = `▸ DETECTED: ${(data.extractor || '').toUpperCase()}`;
+            if (data.default_format) line += ` · DEFAULT ${data.default_format}`;
+            if (data.requires_auth) line += ' · ⚠ REQUIRES COOKIES';
+            if (data.supports_playlists) line += ' · PLAYLIST ✓';
+            if (data.supports_live) line += ' · LIVE ✓';
+            setDetector(line, '');
+            els.detectorResult.title = data.description || '';
+            if (data.default_format) { els.format.value = data.default_format; refreshFormatUI(); }
+        } catch (error) {
+            setDetector(`✗ ${error.message}`, 'error');
+        }
+    }
+
+    // ----- Queue actions -----
+    async function cancelJob(jobId) {
+        try {
+            const r = await fetch(`${API_BASE}/cancel/${jobId}`, { method: 'POST' });
+            if (!r.ok) throw new Error('cancel failed');
+            showToast('Cancelling…');
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
+    }
+    async function removeJob(jobId) {
+        const node = jobEls[jobId];
+        if (node) node.classList.add('removing');
+        try {
+            const r = await fetch(`${API_BASE}/remove/${jobId}`, { method: 'POST' });
+            if (!r.ok) throw new Error('remove failed');
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); if (node) node.classList.remove('removing'); }
+    }
+    async function retryJob(jobId) {
+        try {
+            const r = await fetch(`${API_BASE}/retry/${jobId}`, { method: 'POST' });
+            if (!r.ok) throw new Error('retry failed');
+            const d = await r.json();
+            showToast(`Retrying • ${d.new_job_id.slice(0,8)}`, 'ok');
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
+    }
+    async function clearAll() {
+        if (!confirm('Remove all jobs from the queue?')) return;
+        try {
+            const r = await fetch(`${API_BASE}/clear`, { method: 'POST' });
+            if (!r.ok) throw new Error('clear failed');
+            const d = await r.json();
+            showToast(`Cleared ${d.removed} job(s)`, 'ok');
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
+    }
+
+    // ----- Rendering (incremental / keyed) -----
+    function jobActionsHtml(job) {
+        const s = job.status;
+        if (s === 'queued' || s === 'running') {
+            return `<button class="key small" type="button" data-act="cancel" data-id="${job.id}">■ Cancel</button>`;
+        }
+        let h = '';
+        if (s === 'error') h += `<button class="key small dark" type="button" data-act="retry" data-id="${job.id}">↻ Retry</button>`;
+        h += `<button class="key small ghost" type="button" data-act="remove" data-id="${job.id}">Remove</button>`;
+        return h;
+    }
+
+    function buildJobNode(job, idx) {
+        const div = document.createElement('article');
+        div.dataset.id = job.id;
+        renderJobInto(div, job, idx);
+        return div;
+    }
+
+    function renderJobInto(div, job, idx) {
+        const s = job.status;
+        const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
+        div.className = 'track' + (s === 'cancelled' ? ' cancelled' : '');
+        div.dataset.status = s;
+
+        const ledCls = (s === 'running' || s === 'uploading') ? 'led amber pulse'
+            : s === 'done' ? 'led' : s === 'error' ? 'led red' : 'led off';
+        const stampCls = (s === 'running' || s === 'uploading') ? 'run'
+            : s === 'done' ? 'done' : s === 'error' ? 'err' : s === 'cancelled' ? 'cancel' : 'queue';
+        const meterCls = s === 'done' || s === 'uploading' ? 'meter green'
+            : s === 'error' ? 'meter red' : s === 'queued' ? 'meter idle' : 'meter';
+
+        const tread = [];
+        if (s === 'running' && progress > 0) {
+            tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
+            if (job.speed) tread.push(`<span>${escapeHtml(job.speed)}</span>`);
+        }
+        if (s === 'done') tread.push(`<span class="big">${progress.toFixed(0)}%</span>`);
+        if (job.playlist_total) tread.push(`<span>ITEM ${job.playlist_item || 0} OF ${job.playlist_total}</span>`);
+        if (job.message) {
+            tread.push(s === 'error'
+                ? `<span class="warn">✕ ${escapeHtml(job.message)}</span>`
+                : `<span>${escapeHtml(job.message)}</span>`);
+        } else if (s === 'queued') {
+            tread.push('<span>WAITING — IN QUEUE</span>');
+        }
+        if (job.gdrive_error) tread.push(`<span class="warn">✕ UPLOAD FAILED: ${escapeHtml(job.gdrive_error)}</span>`);
+
+        const tags = [];
+        if (job.format_label) tags.push(`<span class="ttag">${escapeHtml(job.format_label)}</span>`);
+        if (job.gdrive_dest && (job.gdrive_dest.account || job.gdrive_dest.folder)) {
+            tags.push(`<span class="ttag drive">▸ Drive: ${escapeHtml(job.gdrive_dest.account || '—')}${job.gdrive_dest.folder ? ' → ' + escapeHtml(job.gdrive_dest.folder) : ''}</span>`);
+        }
+        if (job.gdrive && job.gdrive.link) {
+            tags.push(`<span class="ttag drive">☁ Uploaded — <a href="${escapeHtml(job.gdrive.link)}" target="_blank" rel="noopener">open in Drive</a>${job.gdrive.count ? ` (${job.gdrive.count} file${job.gdrive.count > 1 ? 's' : ''})` : ''}</span>`);
         }
 
-        function setDetectorHtml(html, state = '') {
-            els.detectorResult.innerHTML = html;
-            els.detectorResult.className = 'detector-result ' + state;
-        }
+        div.innerHTML = `
+            <div class="thead"><span class="${ledCls}"></span><span class="trkno">TRK ${String((idx || 0) + 1).padStart(2, '0')}</span><span class="stamp ${stampCls}">${s.toUpperCase()}</span><span class="ext">${escapeHtml(job.extractor || '')}${job.playlist_total ? ' · Playlist' : ''}</span></div>
+            <div class="turl" title="${escapeHtml(job.url || '')}">${escapeHtml(truncateUrl(job.url || ''))}</div>
+            ${s !== 'cancelled' ? `<div class="${meterCls}"><i style="width:${progress}%"></i></div>` : ''}
+            ${tread.length ? `<div class="tread">${tread.join('')}</div>` : ''}
+            ${tags.length ? `<div class="ttags">${tags.join('')}</div>` : ''}
+            <div class="tactions">${jobActionsHtml(job)}</div>
+        `;
+    }
 
-        function truncateUrl(url, length = 72) {
-            return url.length > length ? url.substring(0, length) + '…' : url;
-        }
+    function matchesFilter(job) {
+        if (currentFilter === 'all') return true;
+        if (currentFilter === 'active') return job.status === 'queued' || job.status === 'running';
+        if (currentFilter === 'done') return job.status === 'done';
+        if (currentFilter === 'error') return job.status === 'error';
+        return true;
+    }
 
-        function escapeHtml(s) {
-            return (s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-        }
+    function pad2(n) { return String(n).padStart(2, '0'); }
 
-        // ----- Download actions -----
-        async function downloadVideo() {
-            const url = els.url.value.trim();
-            if (!url) { showToast('Please enter a URL'); els.url.focus(); return; }
-            const formData = new FormData();
-            formData.append('url', url);
-            formData.append('format', els.format.value);
-            if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
-            if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
-            formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
-            if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
-            if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
-
-            els.downloadBtn.disabled = true;
-            els.downloadBtn.textContent = 'Queuing...';
-            try {
-                const response = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
-                if (!response.ok) { const d = await response.json().catch(()=>({})); throw new Error(d.error || 'Download request failed'); }
-                const data = await response.json();
-                showToast(`Queued • ${data.job_id.slice(0,8)}`, 'ok');
-                document.getElementById('downloadForm').reset();
-                setDetectorHtml('', '');
-                switchTab('queue');
-            } catch (error) {
-                showToast(`Error: ${error.message}`, 'err');
-            } finally {
-                els.downloadBtn.disabled = false;
-                els.downloadBtn.textContent = 'Download';
-            }
+    function updateStats(jobsArray) {
+        let q=0,r=0,d=0,e=0;
+        for (const j of jobsArray) {
+            if (j.status==='queued') q++;
+            else if (j.status==='running') r++;
+            else if (j.status==='done') d++;
+            else if (j.status==='error') e++;
         }
+        els.stQueued.textContent=pad2(q); els.stRunning.textContent=pad2(r); els.stDone.textContent=pad2(d); els.stError.textContent=pad2(e);
+        document.getElementById('cAll').textContent=jobsArray.length;
+        document.getElementById('cActive').textContent=q+r;
+        document.getElementById('cDone').textContent=d;
+        document.getElementById('cError').textContent=e;
+    }
 
-        async function batchDownload() {
-            const raw = els.batchUrls.value.trim();
-            if (!raw) { showToast('Paste at least one link'); els.batchUrls.focus(); return; }
-            const formData = new FormData();
-            formData.append('urls', raw);
-            formData.append('format', els.format.value);
-            if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
-            if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
-            formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
-            if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
-            if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
+    async function loadJobs() {
+        try {
+            const response = await fetch(`${API_BASE}/jobs`);
+            const jobs = await response.json();
+            const jobsArray = Object.values(jobs).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
+            updateStats(jobsArray);
 
-            els.batchBtn.disabled = true;
-            els.batchBtn.textContent = 'Queuing...';
-            try {
-                const response = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
-                if (!response.ok) { const d = await response.json().catch(()=>({})); throw new Error(d.error || 'Batch request failed'); }
-                const data = await response.json();
-                const n = data.job_ids ? data.job_ids.length : 1;
-                showToast(`Queued ${n} link${n > 1 ? 's' : ''}`, 'ok');
-                els.batchUrls.value = '';
-                switchTab('queue');
-            } catch (error) {
-                showToast(`Error: ${error.message}`, 'err');
-            } finally {
-                els.batchBtn.disabled = false;
-                els.batchBtn.textContent = 'Add to Queue';
-            }
-        }
-
-        async function detectExtractor() {
-            const url = els.url.value.trim();
-            if (!url) { showToast('Paste a URL first'); els.url.focus(); return; }
-            setDetectorHtml('<div class="detector-result loading">Detecting... <span class="loading"></span></div>', 'loading');
-            try {
-                const response = await fetch(`${API_BASE}/detect`, {
-                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url })
-                });
-                if (!response.ok) throw new Error('No suitable extractor found');
-                const data = await response.json();
-                let html = `<div><strong>${data.extractor}</strong></div>
-                    <div style="color:#c9cce0;font-size:0.88rem;">${data.description || ''}</div>
-                    <div style="color:#c9cce0;font-size:0.82rem;margin-top:4px;">Default: <code>${data.default_format || ''}</code></div>`;
-                if (data.requires_auth) html += `<div style="color:#ffd166;font-size:0.82rem;margin-top:6px;">⚠ Requires cookies</div>`;
-                if (data.supports_playlists) html += `<div style="color:#a5b4fc;font-size:0.82rem;">✓ Playlist</div>`;
-                if (data.supports_live) html += `<div style="color:#fca5a5;font-size:0.82rem;">✓ Live stream</div>`;
-                setDetectorHtml(html, 'success');
-                if (data.default_format) els.format.value = data.default_format;
-            } catch (error) {
-                setDetectorHtml(`✗ ${error.message}`, 'error');
-            }
-        }
-
-        // ----- Queue actions -----
-        async function cancelJob(jobId) {
-            try {
-                const r = await fetch(`${API_BASE}/cancel/${jobId}`, { method: 'POST' });
-                if (!r.ok) throw new Error('cancel failed');
-                showToast('Cancelling…');
-            } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
-        }
-        async function removeJob(jobId) {
-            const node = jobEls[jobId];
-            if (node) node.classList.add('removing');
-            try {
-                const r = await fetch(`${API_BASE}/remove/${jobId}`, { method: 'POST' });
-                if (!r.ok) throw new Error('remove failed');
-            } catch (e) { showToast(`Error: ${e.message}`, 'err'); if (node) node.classList.remove('removing'); }
-        }
-        async function retryJob(jobId) {
-            try {
-                const r = await fetch(`${API_BASE}/retry/${jobId}`, { method: 'POST' });
-                if (!r.ok) throw new Error('retry failed');
-                const d = await r.json();
-                showToast(`Retrying • ${d.new_job_id.slice(0,8)}`, 'ok');
-            } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
-        }
-        async function clearAll() {
-            if (!confirm('Remove all jobs from the queue?')) return;
-            try {
-                const r = await fetch(`${API_BASE}/clear`, { method: 'POST' });
-                if (!r.ok) throw new Error('clear failed');
-                const d = await r.json();
-                showToast(`Cleared ${d.removed} job(s)`, 'ok');
-            } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
-        }
-
-        // ----- Rendering (incremental / keyed) -----
-        function jobActionsHtml(job) {
-            const s = job.status;
-            if (s === 'queued' || s === 'running') {
-                return `<button class="pill-btn warn" data-act="cancel" data-id="${job.id}">Cancel</button>`;
-            }
-            let h = `<button class="pill-btn danger" data-act="remove" data-id="${job.id}">Remove</button>`;
-            if (s === 'error') h += `<button class="pill-btn" data-act="retry" data-id="${job.id}">Retry</button>`;
-            return h;
-        }
-
-        function buildJobNode(job) {
-            const div = document.createElement('div');
-            div.className = `job-item ${job.status}`;
-            div.dataset.id = job.id;
-            div.dataset.status = job.status;
-            renderJobInto(div, job);
-            return div;
-        }
-
-        function renderJobInto(div, job) {
-            const progress = Math.max(0, Math.min(100, Number(job.progress || 0)));
-            const showProg = progress > 0 && job.status === 'running';
-            div.className = `job-item ${job.status}`;
-            div.dataset.status = job.status;
-            div.innerHTML = `
-                <div class="job-header">
-                    <span class="job-status status-${job.status}">${job.status.toUpperCase()}</span>
-                    <span style="color:#7a83a6;font-size:0.8rem;">${escapeHtml(job.extractor || '')}</span>
-                </div>
-                <div class="job-url" title="${escapeHtml(job.url || '')}">${truncateUrl(job.url || '')}</div>
-                <div class="progress-track"><div class="progress-fill" style="width:${progress}%"></div></div>
-                ${showProg ? `<div class="job-meta" style="color:#ffd166;font-weight:700;">⏬ ${progress.toFixed(0)}%${job.speed ? ' · ' + escapeHtml(job.speed) : ''}</div>` : ''}
-                ${job.playlist_total ? `<div class="job-meta">📃 Item ${job.playlist_item || 0} of ${job.playlist_total}</div>` : ''}
-                ${job.format_label ? `<div class="job-meta">🎞 ${escapeHtml(job.format_label)}</div>` : ''}
-                ${job.gdrive_dest && (job.gdrive_dest.account || job.gdrive_dest.folder) ? `<div class="job-meta">☁️ Drive: ${escapeHtml(job.gdrive_dest.account || '—')}${job.gdrive_dest.folder ? ' → ' + escapeHtml(job.gdrive_dest.folder) : ''}</div>` : ''}
-                ${job.gdrive && job.gdrive.link ? `<div class="job-meta">☁️ Uploaded: <a href="${escapeHtml(job.gdrive.link)}" target="_blank" rel="noopener" style="color:var(--accent);">open in Drive</a>${job.gdrive.count ? ` (${job.gdrive.count} files)` : ''}</div>` : ''}
-                ${job.gdrive_error ? `<div class="job-meta" style="color:var(--err);">☁️ Upload failed: ${escapeHtml(job.gdrive_error)}</div>` : ''}
-                ${job.message ? `<div class="job-meta">${escapeHtml(job.message)}</div>` : ''}
-                <div class="job-actions">${jobActionsHtml(job)}</div>
-            `;
-        }
-
-        function matchesFilter(job) {
-            if (currentFilter === 'all') return true;
-            if (currentFilter === 'active') return job.status === 'queued' || job.status === 'running';
-            if (currentFilter === 'done') return job.status === 'done';
-            if (currentFilter === 'error') return job.status === 'error';
-            return true;
-        }
-
-        function updateStats(jobsArray) {
-            let q=0,r=0,d=0,e=0;
-            for (const j of jobsArray) {
-                if (j.status==='queued') q++;
-                else if (j.status==='running') r++;
-                else if (j.status==='done') d++;
-                else if (j.status==='error') e++;
-            }
-            els.stQueued.textContent=q; els.stRunning.textContent=r; els.stDone.textContent=d; els.stError.textContent=e;
-            document.getElementById('cAll').textContent=jobsArray.length;
-            document.getElementById('cActive').textContent=q+r;
-            document.getElementById('cDone').textContent=d;
-            document.getElementById('cError').textContent=e;
-            // queue dot on mobile tab
-            const hasActive = q>0 || r>0;
-            els.queueDot.style.display = hasActive ? 'inline-block' : 'none';
-        }
-
-        let lastSeenCount = 0;
-        async function loadJobs() {
-            try {
-                const response = await fetch(`${API_BASE}/jobs`);
-                const jobs = await response.json();
-                const jobsArray = Object.values(jobs).sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
-                updateStats(jobsArray);
-
-                // detect newly finished jobs for a toast banner
-                for (const job of jobsArray) {
-                    const prev = lastStatuses[job.id];
-                    if (prev && prev !== job.status && (job.status === 'done' || job.status === 'error' || job.status === 'cancelled')) {
-                        if (job.status === 'done') showToast('✓ Download finished', 'ok');
-                        else if (job.status === 'cancelled') showToast('Cancelled');
-                        else showToast('✗ ' + truncateUrl(job.url || 'job', 40) + ' failed', 'err');
-                    }
-                    lastStatuses[job.id] = job.status;
+            // detect newly finished jobs for a toast banner
+            for (const job of jobsArray) {
+                const prev = lastStatuses[job.id];
+                if (prev && prev !== job.status && (job.status === 'done' || job.status === 'error' || job.status === 'cancelled')) {
+                    if (job.status === 'done') showToast('✓ Download finished', 'ok');
+                    else if (job.status === 'cancelled') showToast('Cancelled');
+                    else showToast('✗ ' + truncateUrl(job.url || 'job', 40) + ' failed', 'err');
                 }
+                lastStatuses[job.id] = job.status;
+            }
 
-                // keyed reconciliation: update in place, add/remove nodes.
-                // Insert each new node at its correct SORTED position (newest at
-                // top) so a freshly added job never lands at the bottom.
-                const seen = new Set();
-                for (let i = 0; i < jobsArray.length; i++) {
-                    const job = jobsArray[i];
-                    seen.add(job.id);
-                    let node = jobEls[job.id];
-                    if (!node) {
-                        node = buildJobNode(job);
-                        jobEls[job.id] = node;
-                        // next sibling already in the DOM (or null => append)
-                        const next = jobEls[jobsArray[i + 1] ? jobsArray[i + 1].id : null];
-                        if (next && next.parentNode) {
-                            els.jobsList.insertBefore(node, next);
-                        } else {
-                            els.jobsList.appendChild(node);
-                        }
+            // keyed reconciliation: update in place, add/remove nodes.
+            // Insert each new node at its correct SORTED position (newest at
+            // top) so a freshly added job never lands at the bottom.
+            const seen = new Set();
+            for (let i = 0; i < jobsArray.length; i++) {
+                const job = jobsArray[i];
+                seen.add(job.id);
+                let node = jobEls[job.id];
+                if (!node) {
+                    node = buildJobNode(job, i);
+                    jobEls[job.id] = node;
+                    // next sibling already in the DOM (or null => append)
+                    const next = jobEls[jobsArray[i + 1] ? jobsArray[i + 1].id : null];
+                    if (next && next.parentNode) {
+                        els.jobsList.insertBefore(node, next);
                     } else {
-                        renderJobInto(node, job);
+                        els.jobsList.appendChild(node);
                     }
-                    node.style.display = matchesFilter(job) ? '' : 'none';
+                } else {
+                    renderJobInto(node, job, i);
                 }
-                // remove nodes no longer present
-                for (const id of Object.keys(jobEls)) {
-                    if (!seen.has(id)) {
-                        const n = jobEls[id];
-                        if (n && n.parentNode) n.parentNode.removeChild(n);
-                        delete jobEls[id];
-                        delete lastStatuses[id];
-                    }
-                }
-
-                if (jobsArray.length === 0) {
-                    els.jobsList.innerHTML = '<div class="empty-state">No downloads yet. Add one above.</div>';
-                    lastSeenCount = 0;
-                } else if (els.jobsList.querySelector('.empty-state')) {
-                    els.jobsList.innerHTML = '';
-                }
-            } catch (error) {
-                console.error('Failed to load jobs:', error);
-            }
-        }
-
-        async function renderExtractors(container, statsEl) {
-            try {
-                const response = await fetch(`${API_BASE}/extractors`);
-                const data = await response.json();
-                if (statsEl) {
-                    statsEl.innerHTML = `
-                        <div class="stat-box"><div class="stat-value">${data.total_extractors || 0}</div><div class="stat-label">Extractors</div></div>
-                        <div class="stat-box"><div class="stat-value">${data.total_domains || 0}</div><div class="stat-label">Sites</div></div>`;
-                }
-                const extractors = data.extractors || {};
-                const keys = Object.keys(extractors);
-                if (!keys.length) { container.innerHTML = '<div class="empty-state">No extractors loaded</div>'; return; }
-                let listHtml = '';
-                for (const key of keys) {
-                    const info = extractors[key];
-                    const badges = [];
-                    if (info.requires_auth) badges.push('<span class="badge">Auth</span>');
-                    if (info.supports_playlists) badges.push('<span class="badge">Playlist</span>');
-                    if (info.supports_live) badges.push('<span class="badge">Live</span>');
-                    listHtml += `
-                        <div class="extractor-item">
-                            <div class="extractor-name">${escapeHtml(info.name || key)}</div>
-                            ${badges.join('')}
-                            <div class="extractor-domains">${(info.domains || []).join(', ') || 'Fallback'}</div>
-                        </div>`;
-                }
-                container.innerHTML = listHtml;
-            } catch (error) { console.error('Failed to load extractors:', error); }
-        }
-
-        async function loadExtractors() {
-            await renderExtractors(els.extractorsList, els.extractorsStats);
-            await renderExtractors(els.extractorsListDesktop, els.extractorsStatsDesktop);
-        }
-
-        function switchTab(name) {
-            document.querySelectorAll('.tab-panel').forEach(el => el.classList.remove('active'));
-            document.querySelectorAll('.tab-btn').forEach(el => el.classList.remove('active'));
-            const panel = document.getElementById('tab-' + name);
-            const btn = document.querySelector(`.tab-btn[data-tab="${name}"]`);
-            if (panel) panel.classList.add('active');
-            if (btn) btn.classList.add('active');
-            if (name === 'sites') loadExtractors();
-            if (name === 'queue') loadJobs();   // refresh immediately when Queue is opened
-        }
-
-        // ----- Event delegation for job actions -----
-        els.jobsList.addEventListener('click', (e) => {
-            const btn = e.target.closest('[data-act]');
-            if (!btn) return;
-            const id = btn.dataset.id, act = btn.dataset.act;
-            if (act === 'cancel') cancelJob(id);
-            else if (act === 'remove') removeJob(id);
-            else if (act === 'retry') retryJob(id);
-        });
-
-        els.filters.addEventListener('click', (e) => {
-            const chip = e.target.closest('.filter-chip');
-            if (!chip) return;
-            document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
-            chip.classList.add('active');
-            currentFilter = chip.dataset.filter;
-            // re-apply visibility
-            for (const [id, node] of Object.entries(jobEls)) {
-                const st = node.dataset.status;
-                const job = { status: st };
                 node.style.display = matchesFilter(job) ? '' : 'none';
             }
-        });
-
-        els.clearBtn.addEventListener('click', clearAll);
-        els.downloadBtn.addEventListener('click', downloadVideo);
-        els.batchBtn.addEventListener('click', batchDownload);
-        els.detectBtn.addEventListener('click', detectExtractor);
-        els.pasteBtn.addEventListener('click', pasteFromClipboard);
-        els.url.addEventListener('keydown', (e) => { if (e.key === 'Enter') detectExtractor(); });
-
-        document.querySelectorAll('.tab-btn').forEach(btn => {
-            btn.addEventListener('click', () => switchTab(btn.dataset.tab));
-        });
-
-        async function pasteFromClipboard() {
-            try {
-                const text = await navigator.clipboard.readText();
-                els.url.value = text;
-                showToast('Pasted from clipboard');
-            } catch { showToast('Clipboard paste not allowed here'); }
-        }
-
-        // Drag & drop / paste links into the URL box or batch area
-        function feedLinks(text) {
-            const links = text.split(/[\n,]+|\s+/).map(s => s.trim()).filter(Boolean);
-            if (links.length > 1) {
-                els.batchUrls.value = (els.batchUrls.value ? els.batchUrls.value.trim() + '\n' : '') + links.join('\n');
-                switchTab('download');
-                showToast(`Dropped ${links.length} links into batch`);
-            } else if (links.length === 1) {
-                els.url.value = links[0];
-                showToast('Link added');
-            }
-        }
-        ['dragover','dragenter'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.add('drop-hint'); }));
-        ['dragleave','drop'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.remove('drop-hint'); }));
-        els.url.addEventListener('drop', (e) => { const t = e.dataTransfer.getData('text'); if (t) feedLinks(t); });
-
-        // ----- Settings (Drive, parallel downloads, site rules) -----
-        function addRuleRow(host = '', value = '') {
-            if (!els.siteRulesList) return;
-            const row = document.createElement('div');
-            row.className = 'input-row site-rule-row';
-            row.style.marginBottom = '8px';
-            row.innerHTML = `
-                <input type="text" class="rule-host" placeholder="youtube.com" value="${escapeHtml(host)}" autocomplete="off">
-                <input type="text" class="rule-value" placeholder="720p" list="presetList" value="${escapeHtml(value)}" autocomplete="off">
-                <button type="button" class="icon-btn rule-remove" aria-label="Remove rule" title="Remove rule">✕</button>`;
-            row.querySelector('.rule-remove').addEventListener('click', () => row.remove());
-            els.siteRulesList.appendChild(row);
-        }
-
-        function renderSiteRules(rules) {
-            if (!els.siteRulesList) return;
-            els.siteRulesList.innerHTML = '';
-            for (const [host, value] of Object.entries(rules || {})) addRuleRow(host, value);
-        }
-
-        function collectSiteRules() {
-            const rules = {};
-            if (!els.siteRulesList) return rules;
-            els.siteRulesList.querySelectorAll('.site-rule-row').forEach(row => {
-                const host = row.querySelector('.rule-host').value.trim();
-                const value = row.querySelector('.rule-value').value.trim();
-                if (host && value) rules[host] = value;
-            });
-            return rules;
-        }
-        if (els.addRuleBtn) els.addRuleBtn.addEventListener('click', () => addRuleRow());
-
-        async function loadSettings() {
-            if (!els.driveAccountSelect) return;
-            try {
-                const response = await fetch(`${API_BASE}/settings`);
-                const data = await response.json();
-                const accounts = data.accounts || [];
-                els.driveAccountSelect.innerHTML = '';
-                const autoOpt = document.createElement('option');
-                autoOpt.value = '';
-                autoOpt.textContent = accounts.length === 1 ? `Auto — ${accounts[0].name}` : 'Auto (only account on this machine)';
-                els.driveAccountSelect.appendChild(autoOpt);
-                for (const a of accounts) {
-                    const opt = document.createElement('option');
-                    opt.value = a.name;
-                    opt.textContent = a.name + (a.email ? ` (${a.email})` : '');
-                    els.driveAccountSelect.appendChild(opt);
+            // remove nodes no longer present
+            for (const id of Object.keys(jobEls)) {
+                if (!seen.has(id)) {
+                    const n = jobEls[id];
+                    if (n && n.parentNode) n.parentNode.removeChild(n);
+                    delete jobEls[id];
+                    delete lastStatuses[id];
                 }
-                els.driveAccountSelect.value = data.drive_account || '';
-                els.driveFolderInput.value = data.drive_folder || '';
-                if (els.maxParallelSelect) els.maxParallelSelect.value = String(data.effective_max_parallel || data.max_parallel || 2);
-                renderSiteRules(data.site_rules || {});
-                const dest = data.effective_account || (accounts.length === 1 ? accounts[0].name : '');
-                const folderLabel = data.drive_folder || data.env_folder_id || '';
-                els.driveSettingsInfo.textContent = accounts.length === 0
-                    ? 'No Drive account on this machine yet — uploads are off until you add one (see above).'
-                    : `Uploads go to: ${dest || '—'}${folderLabel ? ' → ' + folderLabel : ' → (no folder set — auto-upload off)'}`;
-            } catch (error) {
-                console.error('Failed to load settings:', error);
             }
-        }
 
-        async function saveSettings() {
-            els.saveSettingsBtn.disabled = true;
-            try {
-                const response = await fetch(`${API_BASE}/settings`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        drive_account: els.driveAccountSelect.value,
-                        drive_folder: els.driveFolderInput.value.trim(),
-                        max_parallel: els.maxParallelSelect ? parseInt(els.maxParallelSelect.value, 10) : undefined,
-                        site_rules: collectSiteRules(),
-                    }),
-                });
-                const data = await response.json().catch(() => ({}));
-                if (!response.ok) throw new Error(data.error || 'Save failed');
-                showToast('Settings saved', 'ok');
-                await loadSettings();
-            } catch (error) {
-                showToast(`Error: ${error.message}`, 'err');
-            } finally {
-                els.saveSettingsBtn.disabled = false;
+            if (jobsArray.length === 0) {
+                els.jobsList.innerHTML = '<div class="empty-state">No downloads yet — add one above</div>';
+            } else if (els.jobsList.querySelector('.empty-state')) {
+                els.jobsList.innerHTML = '';
             }
+        } catch (error) {
+            console.error('Failed to load jobs:', error);
         }
-        if (els.saveSettingsBtn) els.saveSettingsBtn.addEventListener('click', saveSettings);
+    }
 
-        loadExtractors();
-        loadJobs();
-        loadSettings();
-        setInterval(loadJobs, 2000);
-    </script>
+    async function loadExtractors() {
+        try {
+            const response = await fetch(`${API_BASE}/extractors`);
+            const data = await response.json();
+            els.specExtractors.textContent = data.total_extractors ?? '–';
+            els.specDomains.textContent = data.total_domains ?? '–';
+            const extractors = data.extractors || {};
+            const keys = Object.keys(extractors);
+            if (!keys.length) { els.extractorsList.innerHTML = '<li><span>No extractors loaded</span><span class="b">—</span></li>'; return; }
+            els.extractorsList.innerHTML = keys.map(key => {
+                const info = extractors[key];
+                const badges = [];
+                if (info.requires_auth) badges.push('AUTH');
+                if (info.supports_playlists) badges.push('PLAYLIST');
+                if (info.supports_live) badges.push('LIVE');
+                return `<li><span title="${escapeHtml((info.domains || []).join(', ') || 'Fallback')}">${escapeHtml(info.name || key)}</span><span class="b">${badges.join(' · ') || '—'}</span></li>`;
+            }).join('');
+        } catch (error) { console.error('Failed to load extractors:', error); }
+    }
+
+    // In the stacked console layout, "tabs" scroll to the module instead.
+    function switchTab(name) {
+        const target = document.querySelector({download: '.m-input', queue: '.m-deck', sites: '.m-spec'}[name] || '.m-input');
+        if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (name === 'sites') loadExtractors();
+        if (name === 'queue') loadJobs();   // refresh immediately when Queue is opened
+    }
+
+    // ----- Event delegation for job actions -----
+    els.jobsList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-act]');
+        if (!btn) return;
+        const id = btn.dataset.id, act = btn.dataset.act;
+        if (act === 'cancel') cancelJob(id);
+        else if (act === 'remove') removeJob(id);
+        else if (act === 'retry') retryJob(id);
+    });
+
+    els.filters.addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-filter]');
+        if (!chip) return;
+        els.filters.querySelectorAll('.chip').forEach(c => c.classList.remove('on'));
+        chip.classList.add('on');
+        currentFilter = chip.dataset.filter;
+        // re-apply visibility
+        for (const node of Object.values(jobEls)) {
+            node.style.display = matchesFilter({ status: node.dataset.status }) ? '' : 'none';
+        }
+    });
+
+    els.clearBtn.addEventListener('click', clearAll);
+    els.downloadBtn.addEventListener('click', downloadVideo);
+    els.batchBtn.addEventListener('click', batchDownload);
+    els.detectBtn.addEventListener('click', detectExtractor);
+    els.pasteBtn.addEventListener('click', pasteFromClipboard);
+    els.url.addEventListener('keydown', (e) => { if (e.key === 'Enter') detectExtractor(); });
+
+    async function pasteFromClipboard() {
+        try {
+            const text = await navigator.clipboard.readText();
+            els.url.value = text;
+            showToast('Pasted from clipboard');
+        } catch { showToast('Clipboard paste not allowed here'); }
+    }
+
+    // Drag & drop / paste links into the URL box or batch area
+    function feedLinks(text) {
+        const links = text.split(/[\n,]+|\s+/).map(s => s.trim()).filter(Boolean);
+        if (links.length > 1) {
+            els.batchUrls.value = (els.batchUrls.value ? els.batchUrls.value.trim() + '\n' : '') + links.join('\n');
+            updateBatchLabel();
+            switchTab('download');
+            showToast(`Dropped ${links.length} links into batch`);
+        } else if (links.length === 1) {
+            els.url.value = links[0];
+            showToast('Link added');
+        }
+    }
+    ['dragover','dragenter'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.add('drop-hint'); }));
+    ['dragleave','drop'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.remove('drop-hint'); }));
+    els.url.addEventListener('drop', (e) => { const t = e.dataTransfer.getData('text'); if (t) feedLinks(t); });
+
+    // ----- Settings (Drive, parallel downloads, site rules) -----
+    function addRuleRow(host = '', value = '') {
+        if (!els.siteRulesList) return;
+        const row = document.createElement('div');
+        row.className = 'patchrow site-rule-row';
+        row.innerHTML = `
+            <input type="text" class="dom rule-host" placeholder="youtube.com" value="${escapeHtml(host)}" autocomplete="off">
+            <span class="arr">→</span>
+            <input type="text" class="pre rule-value" placeholder="720p" list="presetList" value="${escapeHtml(value)}" autocomplete="off">
+            <button type="button" class="x rule-remove" aria-label="Remove rule" title="Remove rule">×</button>`;
+        row.querySelector('.rule-remove').addEventListener('click', () => row.remove());
+        els.siteRulesList.appendChild(row);
+        return row;
+    }
+
+    function renderSiteRules(rules) {
+        if (!els.siteRulesList) return;
+        els.siteRulesList.innerHTML = '';
+        for (const [host, value] of Object.entries(rules || {})) addRuleRow(host, value);
+    }
+
+    function collectSiteRules() {
+        const rules = {};
+        if (!els.siteRulesList) return rules;
+        els.siteRulesList.querySelectorAll('.site-rule-row').forEach(row => {
+            const host = row.querySelector('.rule-host').value.trim();
+            const value = row.querySelector('.rule-value').value.trim();
+            if (host && value) rules[host] = value;
+        });
+        return rules;
+    }
+    if (els.addRuleBtn) {
+        const addAndFocus = () => { const row = addRuleRow(); if (row) row.querySelector('.rule-host').focus(); };
+        els.addRuleBtn.addEventListener('click', addAndFocus);
+        els.addRuleBtn.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); addAndFocus(); } });
+    }
+
+    function refreshParallelUI() {
+        const v = els.maxParallelSelect.value || '2';
+        els.parallelKeys.querySelectorAll('.pkey').forEach(k => k.classList.toggle('on', k.dataset.val === v));
+    }
+    els.parallelKeys.querySelectorAll('.pkey').forEach(k => k.addEventListener('click', () => {
+        els.maxParallelSelect.value = k.dataset.val;
+        refreshParallelUI();
+    }));
+
+    async function loadSettings() {
+        if (!els.driveAccountSelect) return;
+        try {
+            const response = await fetch(`${API_BASE}/settings`);
+            const data = await response.json();
+            const accounts = data.accounts || [];
+            els.driveAccountSelect.innerHTML = '';
+            const autoOpt = document.createElement('option');
+            autoOpt.value = '';
+            autoOpt.textContent = accounts.length === 1 ? `Auto — ${accounts[0].name}` : 'Auto (only account on this machine)';
+            els.driveAccountSelect.appendChild(autoOpt);
+            for (const a of accounts) {
+                const opt = document.createElement('option');
+                opt.value = a.name;
+                opt.textContent = a.name + (a.email ? ` (${a.email})` : '');
+                els.driveAccountSelect.appendChild(opt);
+            }
+            els.driveAccountSelect.value = data.drive_account || '';
+            els.driveFolderInput.value = data.drive_folder || '';
+            if (els.maxParallelSelect) els.maxParallelSelect.value = String(data.effective_max_parallel || data.max_parallel || 2);
+            refreshParallelUI();
+            renderSiteRules(data.site_rules || {});
+            const dest = data.effective_account || (accounts.length === 1 ? accounts[0].name : '');
+            const folderLabel = data.drive_folder || data.env_folder_id || '';
+            els.driveSettingsInfo.textContent = accounts.length === 0
+                ? '▸ No Drive account on this machine yet — uploads are off until you add one (see above)'
+                : `▸ Uploads go to: ${dest || '—'}${folderLabel ? ' → ' + folderLabel : ' → (no folder set — auto-upload off)'}`;
+            els.lcdDrive.textContent = accounts.length === 0
+                ? 'DRIVE: OFF'
+                : `DRIVE: ${(dest || '—').toUpperCase()}${folderLabel ? ' → ' + folderLabel.toUpperCase() : ''}`;
+            els.lcdParallel.textContent = `PARALLEL ×${data.effective_max_parallel || data.max_parallel || 2}`;
+        } catch (error) {
+            console.error('Failed to load settings:', error);
+        }
+    }
+
+    async function saveSettings() {
+        els.saveSettingsBtn.disabled = true;
+        try {
+            const response = await fetch(`${API_BASE}/settings`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({
+                    drive_account: els.driveAccountSelect.value,
+                    drive_folder: els.driveFolderInput.value.trim(),
+                    max_parallel: els.maxParallelSelect ? parseInt(els.maxParallelSelect.value, 10) : undefined,
+                    site_rules: collectSiteRules(),
+                }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok) throw new Error(data.error || 'Save failed');
+            showToast('Settings saved', 'ok');
+            await loadSettings();
+        } catch (error) {
+            showToast(`Error: ${error.message}`, 'err');
+        } finally {
+            els.saveSettingsBtn.disabled = false;
+        }
+    }
+    if (els.saveSettingsBtn) els.saveSettingsBtn.addEventListener('click', saveSettings);
+
+    refreshFormatUI();
+    refreshAria2UI();
+    updateBatchLabel();
+    loadExtractors();
+    loadJobs();
+    loadSettings();
+    setInterval(loadJobs, 2000);
+</script>
 </body>
 </html>
