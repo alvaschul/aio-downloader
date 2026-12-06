@@ -1,4 +1,4 @@
-"""Google Drive auto-upload for termux-video-tools.
+"""Google Drive auto-upload for AIO Downloader.
 
 Uploads finished downloads into a Google Drive folder. Configuration comes
 from the environment (or a .env-style export) — nothing private is hardcoded:
@@ -22,7 +22,7 @@ from googleapiclient.http import MediaFileUpload
 
 # Upload destination: configured via env, no hardcoded private IDs.
 DRIVE_FOLDER_ID = os.environ.get("GDRIVE_FOLDER_ID", "")
-TOOLS_DIR = Path(os.environ.get("TERMUX_VIDEO_TOOLS_DIR", Path(__file__).resolve().parent))
+TOOLS_DIR = Path(os.environ.get("AIO_DOWNLOADER_DIR", Path(__file__).resolve().parent))
 TOKEN_PATH = os.environ.get(
     "GOOGLE_TOKEN_PATH", str(TOOLS_DIR / ".runtime" / "google_token.json")
 )

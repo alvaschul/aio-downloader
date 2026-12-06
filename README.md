@@ -1,6 +1,6 @@
-# termux-video-tools
+# AIO Downloader
 
-Lightweight Termux toolset to download videos from many websites using yt-dlp, with optional aria2 acceleration and a small web UI.
+All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ other sites — with optional aria2 acceleration and a small web UI. Downloads are pushed to Google Drive when finished.
 
 ## Features
 - **Extensible Extractor System**: Plugin-based architecture for site-specific extraction
@@ -27,8 +27,8 @@ The easiest way to install is using git clone:
 
 ```bash
 # Clone the repository
-git clone https://github.com/alvaschul/termux-video-tools.git ~/termux-video-tools
-cd ~/termux-video-tools
+git clone https://github.com/alvaschul/aio-downloader.git ~/aio-downloader
+cd ~/aio-downloader
 
 # Run the installer (handles all setup)
 bash installer.sh
@@ -45,14 +45,14 @@ The installer will:
 
 If you prefer manual setup:
 
-1. Download all files to `~/termux-video-tools`
+1. Download all files to `~/aio-downloader`
 2. Make scripts executable:
    ```bash
-   chmod +x ~/termux-video-tools/{installer.sh,vidget,video_server.py,start_aria2.sh}
+   chmod +x ~/aio-downloader/{installer.sh,vidget,video_server.py,start_aria2.sh}
    ```
 3. Run the installer:
    ```bash
-   bash ~/termux-video-tools/installer.sh
+   bash ~/aio-downloader/installer.sh
    ```
 
 ## One-Line Install
@@ -60,7 +60,7 @@ If you prefer manual setup:
 Copy and paste this single command to install everything:
 
 ```bash
-git clone https://github.com/alvaschul/termux-video-tools.git ~/termux-video-tools && cd ~/termux-video-tools && bash installer.sh
+git clone https://github.com/alvaschul/aio-downloader.git ~/aio-downloader && cd ~/aio-downloader && bash installer.sh
 ```
 
 # After installation, verify everything works:
@@ -73,7 +73,7 @@ termux-setup-storage
 python3 video_server.py --list-extractors
 
 # Start everything with one command
-bash ~/termux-video-tools/run.sh start
+bash ~/aio-downloader/run.sh start
 ```
 
 Then open http://localhost:9090 in your browser!
@@ -82,20 +82,20 @@ Then open http://localhost:9090 in your browser!
 
 ### Start aria2 (RPC) - Optional
 ```bash
-~/termux-video-tools/start_aria2.sh
+~/aio-downloader/start_aria2.sh
 ```
 
 ### Web UI
 Start the web server with one command:
 ```bash
-bash ~/termux-video-tools/run.sh start
+bash ~/aio-downloader/run.sh start
 ```
 Open http://localhost:9090 on the device or http://<device-ip>:9090 from a machine on the same network.
 
 **Quick stop/restart:**
 ```bash
-bash ~/termux-video-tools/run.sh stop
-bash ~/termux-video-tools/run.sh restart
+bash ~/aio-downloader/run.sh stop
+bash ~/aio-downloader/run.sh restart
 ```
 
 **Web UI Features:**
@@ -376,7 +376,7 @@ vidget download "https://instagram.com/..." --cookies ~/.cookies.txt
 ### aria2 connection fails
 Ensure aria2 is running with RPC enabled:
 ```bash
-~/termux-video-tools/start_aria2.sh
+~/aio-downloader/start_aria2.sh
 ```
 
 ### Extractor detection not working

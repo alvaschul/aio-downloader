@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/env python3
 """
-Termux Video Tools - server and CLI
+AIO Downloader - server and CLI
 Features:
 - Extensible extractor plugin system for site-specific handling
 - yt-dlp downloads (via Python API or subprocess)
@@ -69,7 +69,7 @@ except Exception as e:
 HOME = Path.home()
 # Allow non-Termux/shared deployments to select writable locations without
 # changing the default Termux layout.
-TOOLS_DIR = Path(os.environ.get("TERMUX_VIDEO_TOOLS_DIR", str(HOME / "termux-video-tools")))
+TOOLS_DIR = Path(os.environ.get("AIO_DOWNLOADER_DIR", str(HOME / "aio-downloader")))
 OUT_DIR = Path(os.environ.get("VIDEO_OUTPUT_DIR", str(TOOLS_DIR / "downloads")))
 GDRIVE_DELETE_LOCAL = os.environ.get("GDRIVE_DELETE_LOCAL", "false").lower() in ("1", "true", "yes", "on")
 COOKIES_DIR = TOOLS_DIR / "cookies"

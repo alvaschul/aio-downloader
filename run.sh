@@ -1,6 +1,6 @@
 #!/data/data/com.termux/files/usr/bin/env bash
 set -uo pipefail
-TOOLS_DIR="${HOME}/termux-video-tools"
+TOOLS_DIR="${HOME}/aio-downloader"
 PIDFILE="${TOOLS_DIR}/.pids"
 ARIA2_LOG="${TOOLS_DIR}/aria2.log"
 DOWNLOAD_DIR="${HOME}/storage/shared/Download"

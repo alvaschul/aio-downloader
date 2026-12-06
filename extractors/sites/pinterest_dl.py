@@ -1,4 +1,4 @@
-"""Pinterest extractor plugin for termux-video-tools.
+"""Pinterest extractor plugin for AIO Downloader.
 
 pin.it shortlinks + pinterest.com pins. yt-dlp only handles VIDEO pins and
 fails with "No video formats found" on image pins. Resolution chain:

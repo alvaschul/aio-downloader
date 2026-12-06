@@ -1,9 +1,9 @@
 #!/data/data/com.termux/files/usr/bin/env bash
 set -euo pipefail
 PREFIX_DIR="${PREFIX:-/data/data/com.termux/files/usr}"
-TOOLS_DIR="${HOME}/termux-video-tools"
+TOOLS_DIR="${HOME}/aio-downloader"
 
-echo "== Termux Video Tools installer =="
+echo "== AIO Downloader installer =="
 if [ ! -d "$PREFIX_DIR" ]; then
   echo "This doesn't look like Termux. Aborting."
   exit 1
@@ -40,7 +40,7 @@ chmod +x "$TOOLS_DIR"/installer.sh || true
 
 echo "Add $TOOLS_DIR to PATH if not already present."
 SHELL_RC="$HOME/.profile"
-if ! grep -q 'termux-video-tools' "$SHELL_RC" 2>/dev/null; then
+if ! grep -q 'aio-downloader' "$SHELL_RC" 2>/dev/null; then
   echo "export PATH=\"\$PATH:$TOOLS_DIR\"" >> "$SHELL_RC"
   echo "Added PATH entry to $SHELL_RC. Start a new session or run: source $SHELL_RC"
 fi
@@ -53,7 +53,7 @@ echo "  2) Start aria2 RPC: $TOOLS_DIR/start_aria2.sh"
 echo "  3) Start web UI: vidget serve --port 9090"
 echo "  4) Download from CLI: vidget download '<URL>' [--format best] [--use-aria2] [--cookies /path/to/cookies.txt]"
 
-if ! grep -q 'termux-video-tools' "$SHELL_RC" 2>/dev/null; then
+if ! grep -q 'aio-downloader' "$SHELL_RC" 2>/dev/null; then
   echo "export PATH=\"\$PATH:$TOOLS_DIR\"" >> "$SHELL_RC"
   echo "Added PATH entry to $SHELL_RC. Start a new session or run: source $SHELL_RC"
 fi

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Linux wrapper for termux-video-tools vidget command
-TOOLS_DIR="${HOME}/termux-video-tools"
+# Linux wrapper for the AIO Downloader vidget command
+TOOLS_DIR="${HOME}/aio-downloader"
 export PATH="$TOOLS_DIR:$PATH"
 
 case "$1" in

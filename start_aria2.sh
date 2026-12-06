@@ -3,7 +3,7 @@
 DEFAULT_DIR="${HOME}/storage/shared/Download"
 mkdir -p "$DEFAULT_DIR"
 ARIA2_PORT=6800
-ARIA2_LOG="${HOME}/termux-video-tools/aria2.log"
+ARIA2_LOG="${HOME}/aio-downloader/aria2.log"
 
 echo "Starting aria2c RPC on port $ARIA2_PORT, downloads dir: $DEFAULT_DIR"
 nohup aria2c --enable-rpc --rpc-listen-all=false --rpc-allow-origin-all \
