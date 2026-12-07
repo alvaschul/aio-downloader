@@ -2,8 +2,9 @@
 Instagram extractor.
 
 Videos and reels go through yt-dlp. Photo posts and carousels have no
-video for yt-dlp to take — it refuses them with "There is no video in
-this post" — so those fall through to gallery-dl, which downloads the
+video for yt-dlp to take — it refuses them with a "no video" error
+("There is no video in this post", "No video formats found!", ...) —
+so those fall through to gallery-dl, which downloads the
 image files (all of them, for carousels). This mirrors the pinterest
 extractor's two-leg structure in the opposite order: yt-dlp stays the
 primary path because most Instagram jobs are videos.
@@ -20,8 +21,13 @@ from .pinterest_dl import _run_streaming
 
 logger = logging.getLogger(__name__)
 
-# yt-dlp's refusal for photo/carousel posts — the fallthrough trigger.
-_NO_VIDEO_RE = re.compile(r"no video in this post", re.IGNORECASE)
+# yt-dlp's refusals for photo/carousel posts — the fallthrough trigger.
+# yt-dlp phrases this more than one way depending on the post and its
+# own version ("There is no video in this post", "No video formats
+# found!; please report this issue..."), so match the common core.
+# Other failures (login required, network errors) don't contain it and
+# must NOT fall through.
+_NO_VIDEO_RE = re.compile(r"no video", re.IGNORECASE)
 
 _SIZE_UNIT_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
 _SIZE_VALUE_RE = r"([\d.]+)\s*(B|KiB|MiB|GiB|TiB)"
@@ -158,8 +164,8 @@ class InstagramExtractor(BaseExtractor):
 
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies=None, progress_cb=None, **kwargs):
-        """yt-dlp first (videos/reels); a "no video in this post" refusal
-        means a photo/carousel post, which falls through to gallery-dl."""
+        """yt-dlp first (videos/reels); a "no video" refusal means a
+        photo/carousel post, which falls through to gallery-dl."""
         try:
             os.makedirs(outdir, exist_ok=True)
             before = set(os.listdir(outdir))
