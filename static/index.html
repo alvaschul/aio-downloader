@@ -192,6 +192,17 @@ input.miniwell::placeholder{color:#9a9a94}
 .accessrow label.mini{cursor:pointer}
 .accessrow .mini input.cf-input{flex:1;min-width:0;background:transparent;border:none;outline:none;font-family:var(--mono);font-size:10.5px;color:var(--ink)}
 .accessrow .mini input.cf-input::placeholder{color:#9a9a94}
+.profrow{display:flex;gap:8px;margin-top:9px;align-items:center;flex-wrap:wrap}
+.profrow .mini-lbl{font-family:var(--mono);font-size:10px;font-weight:700;letter-spacing:.14em;color:var(--muted)}
+.pchips{display:flex;gap:6px;flex-wrap:wrap;flex:1;min-height:31px;align-items:center}
+.pchips .none{font-family:var(--mono);font-size:10px;color:#9a9a94;letter-spacing:.08em}
+.pchip{font-family:var(--mono);font-size:10.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;
+  border:1.5px solid var(--ink);background:var(--panel-2);padding:7px 10px;cursor:pointer;color:var(--ink);box-shadow:2px 2px 0 var(--ink)}
+.pchip:active{transform:translate(1px,1px);box-shadow:1px 1px 0 var(--ink)}
+.pchip.on{background:var(--accent);color:var(--ink)}
+.pchip .site{opacity:.65;font-weight:400}
+.profrow .key.small{min-height:34px}
+button.key.small:disabled{opacity:.4;cursor:not-allowed}
 
 /* ---------- transport ---------- */
 .transport-key{width:100%;background:var(--accent);color:#fff;border:2px solid var(--ink);
@@ -421,7 +432,13 @@ input.svc-input{outline:none}
         <input type="file" id="cookies" accept=".txt" class="sr-only">
         <div class="mini">CF_CLEARANCE: <input type="text" id="cfClearance" class="cf-input" placeholder="only if blocked" autocomplete="off"></div>
       </div>
-      <div class="hint">Cookies: for Instagram, private videos, or login-gated sites. cf_clearance: only when Cloudflare blocks this server's IP — copy the value from your browser's cookies for that site.</div>
+      <div class="profrow">
+        <span class="mini-lbl">PROFILES</span>
+        <div id="profileChips" class="pchips"></div>
+        <button class="key small" type="button" id="saveProfileBtn" title="Save the loaded cookies as a profile (kept in this browser)">Save</button>
+        <button class="key small" type="button" id="delProfileBtn" title="Delete the active profile">Delete</button>
+      </div>
+      <div class="hint">Cookies: for Instagram, private videos, or login-gated sites. cf_clearance: only when Cloudflare blocks this server's IP — copy the value from your browser's cookies for that site. Profiles are saved in this browser only and auto-load when a matching site is detected.</div>
     </section>
 
     <!-- ===== 02 TRANSPORT ===== -->
@@ -549,6 +566,9 @@ input.svc-input{outline:none}
         driveSettingsInfo: document.getElementById('driveSettingsInfo'),
         cookies: document.getElementById('cookies'),
         cookiesName: document.getElementById('cookiesName'),
+        profileChips: document.getElementById('profileChips'),
+        saveProfileBtn: document.getElementById('saveProfileBtn'),
+        delProfileBtn: document.getElementById('delProfileBtn'),
         cfClearance: document.getElementById('cfClearance'),
         useAria2: document.getElementById('useAria2'),
         aria2Switch: document.getElementById('aria2Switch'),
@@ -657,11 +677,177 @@ input.svc-input{outline:none}
     }
     els.aria2Switch.addEventListener('click', () => { els.useAria2.checked = !els.useAria2.checked; refreshAria2UI(); });
 
-    // ----- Cookies label -----
-    function refreshCookiesLabel() {
-        els.cookiesName.textContent = els.cookies.files && els.cookies.files[0] ? els.cookies.files[0].name : 'none loaded';
+    // ----- Cookies well + saved profiles (browser-local) -----
+    // Profiles live in localStorage under PROFILE_KEY as
+    // [{id, name, site, cookies, updated_at}]. Cookie values never leave
+    // the browser except as the cookies_file part of a job submission —
+    // exactly what a manual file pick sends today.
+    const PROFILE_KEY = 'aio_cookie_profiles';
+    let cookieProfiles = loadProfiles();
+    let activeProfileId = null;   // profile currently filling the well
+    let wellCookies = null;       // {name, text} loaded in the well (file pick or profile)
+    let wellCustom = false;       // well holds a hand-picked file, not a profile
+    let lastDetectedSite = '';    // extractor/site key from detect or URL host
+
+    function loadProfiles() {
+        try {
+            const raw = localStorage.getItem(PROFILE_KEY);
+            const arr = raw ? JSON.parse(raw) : [];
+            return Array.isArray(arr) ? arr.filter(p => p && p.id && p.name && typeof p.cookies === 'string') : [];
+        } catch { return []; }
     }
-    els.cookies.addEventListener('change', refreshCookiesLabel);
+    function storeProfiles() {
+        try { localStorage.setItem(PROFILE_KEY, JSON.stringify(cookieProfiles)); } catch {}
+    }
+    function activeProfile() { return cookieProfiles.find(p => p.id === activeProfileId) || null; }
+
+    const SITE_HOSTS = [
+        [/tiktok\.com$/, 'tiktok'], [/instagram\.com$/, 'instagram'],
+        [/youtube\.com$|youtu\.be$/, 'youtube'], [/twitter\.com$|x\.com$/, 'twitter'],
+        [/pinterest\./, 'pinterest'], [/twitch\.tv$/, 'twitch'],
+        [/facebook\.com$|fb\.watch$/, 'facebook'], [/vimeo\.com$/, 'vimeo'],
+        [/dailymotion\.com$|dai\.ly$/, 'dailymotion'], [/reddit\.com$/, 'reddit'],
+    ];
+    function siteFromUrl(raw) {
+        try {
+            const host = new URL(raw).hostname.replace(/^www\./, '').toLowerCase();
+            for (const [re, key] of SITE_HOSTS) if (re.test(host)) return key;
+            const parts = host.split('.');
+            return parts.length > 1 ? parts[parts.length - 2] : '';
+        } catch { return ''; }
+    }
+    function siteDisplay(site) { return site ? site.charAt(0).toUpperCase() + site.slice(1) : ''; }
+    function profileFileName(p) { return (p.name || 'cookies').replace(/[^\w.-]+/g, '_') + '.txt'; }
+
+    function refreshCookiesLabel() {
+        const p = activeProfile();
+        if (p) els.cookiesName.textContent = `profile · ${p.name}`;
+        else if (wellCookies) els.cookiesName.textContent = wellCookies.name;
+        else if (els.cookies.files && els.cookies.files[0]) els.cookiesName.textContent = els.cookies.files[0].name;
+        else els.cookiesName.textContent = 'none loaded';
+    }
+
+    function renderProfileChips() {
+        const sorted = [...cookieProfiles].sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+        els.profileChips.innerHTML = sorted.length
+            ? sorted.map(p => `<button class="pchip${p.id === activeProfileId ? ' on' : ''}" type="button" data-profile="${escapeHtml(p.id)}">${escapeHtml(p.name)}${p.site && p.site.toLowerCase() !== p.name.toLowerCase() ? ` <span class="site">${escapeHtml(p.site)}</span>` : ''}</button>`).join('')
+            : '<span class="none">NO SAVED PROFILES — LOAD A .TXT, HIT SAVE</span>';
+        els.delProfileBtn.disabled = !activeProfileId;
+    }
+    els.profileChips.addEventListener('click', (e) => {
+        const chip = e.target.closest('[data-profile]');
+        if (!chip) return;
+        const p = cookieProfiles.find(x => x.id === chip.dataset.profile);
+        if (p) applyProfile(p);
+    });
+
+    function applyProfile(p) {
+        activeProfileId = p.id;
+        wellCookies = { name: profileFileName(p), text: p.cookies };
+        wellCustom = false;
+        refreshCookiesLabel();
+        renderProfileChips();
+    }
+    function detachProfile() {
+        activeProfileId = null;
+        renderProfileChips();
+        refreshCookiesLabel();
+    }
+    function clearWell() {
+        activeProfileId = null;
+        wellCookies = null;
+        wellCustom = false;
+        renderProfileChips();
+        refreshCookiesLabel();
+    }
+
+    // Pick the newest profile for a site and fill the well with it.
+    function autoMatchProfile(site) {
+        if (!site) return;
+        const matches = cookieProfiles
+            .filter(p => (p.site || '').toLowerCase() === site.toLowerCase())
+            .sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+        if (!matches.length) return;
+        const best = matches[0];
+        if (best.id === activeProfileId && wellCookies && wellCookies.text === best.cookies) return;
+        applyProfile(best);
+        showToast(`Cookies auto-loaded • ${best.name}`, 'ok');
+    }
+    // URL typed/pasted/dropped: auto-match unless the well holds a custom
+    // file or a profile for a different site the user picked themselves.
+    function onUrlChanged() {
+        const site = siteFromUrl(els.url.value.trim());
+        if (!site) return;
+        lastDetectedSite = site;
+        if (wellCustom) return;
+        const p = activeProfile();
+        if (p && (p.site || '').toLowerCase() === site) return;
+        autoMatchProfile(site);
+    }
+    els.url.addEventListener('input', onUrlChanged);
+
+    els.cookies.addEventListener('change', async () => {
+        const f = els.cookies.files && els.cookies.files[0];
+        if (f) {
+            try { wellCookies = { name: f.name, text: await f.text() }; } catch { wellCookies = null; }
+            wellCustom = true;
+            detachProfile();
+        } else if (!activeProfileId) {
+            wellCookies = null;
+            wellCustom = false;
+            refreshCookiesLabel();
+        }
+    });
+
+    els.saveProfileBtn.addEventListener('click', async () => {
+        if (!wellCookies || !wellCookies.text) {
+            const f = els.cookies.files && els.cookies.files[0];
+            if (f) { try { wellCookies = { name: f.name, text: await f.text() }; } catch {} }
+        }
+        if (!wellCookies || !wellCookies.text.trim()) { showToast('Load a cookies .txt first'); els.cookies.click(); return; }
+        const site = lastDetectedSite || siteFromUrl(els.url.value.trim());
+        const defName = site ? siteDisplay(site) : wellCookies.name.replace(/\.txt$/i, '');
+        const name = (prompt('Profile name', defName) || '').trim();
+        if (!name) return;
+        const now = Date.now();
+        const existing = cookieProfiles.find(p => p.name.toLowerCase() === name.toLowerCase());
+        if (existing) {
+            existing.cookies = wellCookies.text;
+            if (site) existing.site = site;
+            existing.updated_at = now;
+            activeProfileId = existing.id;
+        } else {
+            const p = { id: 'p' + now.toString(36) + Math.random().toString(36).slice(2, 7), name, site, cookies: wellCookies.text, updated_at: now };
+            cookieProfiles.push(p);
+            activeProfileId = p.id;
+        }
+        wellCustom = false;
+        storeProfiles();
+        renderProfileChips();
+        refreshCookiesLabel();
+        showToast(`Profile saved • ${name}`, 'ok');
+    });
+
+    els.delProfileBtn.addEventListener('click', () => {
+        const p = activeProfile();
+        if (!p) return;
+        cookieProfiles = cookieProfiles.filter(x => x.id !== p.id);
+        activeProfileId = null;
+        storeProfiles();
+        renderProfileChips();
+        refreshCookiesLabel();
+        showToast(`Profile deleted • ${p.name}`);
+    });
+
+    // The cookies part of a submission: the profile/file in the well,
+    // sent exactly like a manual file pick (field name + a .txt file).
+    function appendCookies(formData) {
+        if (wellCookies && wellCookies.text) {
+            formData.append('cookies_file', new File([wellCookies.text], wellCookies.name, { type: 'text/plain' }));
+        } else if (els.cookies.files && els.cookies.files[0]) {
+            formData.append('cookies_file', els.cookies.files[0]);
+        }
+    }
 
     // ----- Batch label -----
     function updateBatchLabel() {
@@ -681,7 +867,7 @@ input.svc-input{outline:none}
         if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
         if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
         formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
-        if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
+        appendCookies(formData);
         if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
 
         els.downloadBtn.disabled = true;
@@ -692,6 +878,7 @@ input.svc-input{outline:none}
             const data = await response.json();
             showToast(`Queued • ${data.job_id.slice(0,8)}`, 'ok');
             document.getElementById('downloadForm').reset();
+            clearWell();
             refreshFormatUI(); refreshAria2UI(); refreshCookiesLabel(); updateBatchLabel();
             setDetector('▸ AWAITING SIGNAL — PASTE A URL, HIT DETECT', '');
             switchTab('queue');
@@ -712,7 +899,7 @@ input.svc-input{outline:none}
         if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
         if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
         formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
-        if (els.cookies.files[0]) formData.append('cookies_file', els.cookies.files[0]);
+        appendCookies(formData);
         if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
 
         els.batchBtn.disabled = true;
@@ -752,6 +939,7 @@ input.svc-input{outline:none}
             setDetector(line, '');
             els.detectorResult.title = data.description || '';
             if (data.default_format) { els.format.value = data.default_format; refreshFormatUI(); }
+            if (data.extractor) { lastDetectedSite = String(data.extractor).toLowerCase(); autoMatchProfile(lastDetectedSite); }
         } catch (error) {
             setDetector(`✗ ${error.message}`, 'error');
         }
@@ -1011,6 +1199,7 @@ input.svc-input{outline:none}
         try {
             const text = await navigator.clipboard.readText();
             els.url.value = text;
+            onUrlChanged();
             showToast('Pasted from clipboard');
         } catch { showToast('Clipboard paste not allowed here'); }
     }
@@ -1025,6 +1214,7 @@ input.svc-input{outline:none}
             showToast(`Dropped ${links.length} links into batch`);
         } else if (links.length === 1) {
             els.url.value = links[0];
+            onUrlChanged();
             showToast('Link added');
         }
     }
@@ -1142,6 +1332,7 @@ input.svc-input{outline:none}
     refreshFormatUI();
     refreshAria2UI();
     updateBatchLabel();
+    renderProfileChips();
     loadExtractors();
     loadJobs();
     loadSettings();
