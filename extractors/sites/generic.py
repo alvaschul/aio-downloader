@@ -5,6 +5,7 @@ Uses yt-dlp as a base for maximum compatibility.
 
 from typing import Dict, Optional, Any
 
+from .. import impersonation
 from ..base import BaseExtractor, ExtractorInfo
 
 
@@ -50,7 +51,11 @@ class GenericExtractor(BaseExtractor):
                 "quiet": True,
                 "no_warnings": True,
             }
-            
+
+            target = impersonation.api_target()
+            if target is not None:
+                ydl_opts["impersonate"] = target
+
             if cookies_path:
                 ydl_opts["cookiefile"] = cookies_path
             

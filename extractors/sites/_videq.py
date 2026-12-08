@@ -14,6 +14,8 @@ import threading
 import time
 from typing import Dict, Optional, Tuple
 from urllib.parse import urljoin, urlparse
+
+from .. import impersonation
 from urllib.request import Request, urlopen
 
 logger = logging.getLogger(__name__)
@@ -210,8 +212,8 @@ def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None
         command = [
             "yt-dlp", "--newline", "--no-playlist", "-o", output,
             "-f", fmt or "best", "--socket-timeout", "30",
-            "--referer", referer, direct_url,
-        ]
+            "--referer", referer,
+        ] + impersonation.cli_args() + [direct_url]
         try:
             returncode, tail, timed_out, _dl, last_total = _run_ytdlp_streaming(
                 command, progress_cb, timeout=900

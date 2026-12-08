@@ -15,6 +15,15 @@ import urllib.parse
 
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
 
+try:
+    from extractors import impersonation as _impersonation
+except Exception:  # standalone use outside the repo layout
+    _impersonation = None
+
+
+def _impersonate_args():
+    return _impersonation.cli_args() if _impersonation is not None else []
+
 def _cookie_header(cf_clearance):
     """Build a Cookie header that carries a Cloudflare cf_clearance token
     (grabbed from a real browser session) so datacenter-IP fetches can pass
@@ -102,8 +111,9 @@ def download(url, outdir="/root/downloads", fmt="best", cookies=None, progress_c
                "--merge-output-format", "mp4",
                "--user-agent", UA,
                "--referer", "https://streamrizz.com/",
-               "--add-header", "Origin:streamrizz.com",
-               media]
+               "--add-header", "Origin:streamrizz.com"]
+        cmd += _impersonate_args()
+        cmd += [media]
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 text=True, bufsize=1)
         import re as _re

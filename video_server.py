@@ -64,6 +64,13 @@ except Exception as e:
     EXTRACTORS_AVAILABLE = False
     logger.warning(f"Extractor system not available: {e}")
 
+# yt-dlp browser impersonation (curl_cffi) — shared helper; guarded so a
+# missing extractor package can never take the server down with it.
+try:
+    from extractors import impersonation as _impersonation
+except Exception:
+    _impersonation = None
+
 # Google Drive auto-upload (destination from local Drive settings)
 try:
     import gdrive_upload as _gdrive_mod
@@ -417,6 +424,10 @@ def _ytdlp_common_args(cookies_path=None, playlist_cap=None):
     - cookies: the per-job file, else the configured default
     - --js-runtimes node when node is installed (verified fix for
       YouTube's "confirm you're not a bot" wall, Nov 2026)
+    - --impersonate chrome when curl_cffi is installed (fix for
+      Cloudflare's TLS-fingerprint anti-bot 403, Dec 2026); silently
+      omitted when curl_cffi is missing so jobs degrade to plain
+      attempts instead of crashing
     - playlist mode (only when a cap is set): stop after N items, keep
       going past per-item failures, and record completed items in the
       download archive so re-runs skip them
@@ -427,6 +438,8 @@ def _ytdlp_common_args(cookies_path=None, playlist_cap=None):
     cookies = cookies_path or default_cookies_path()
     if cookies:
         args += ["--cookies", str(cookies)]
+    if _impersonation is not None:
+        args += _impersonation.cli_args()
     if which("node"):
         args += ["--js-runtimes", "node"]
     if playlist_cap:

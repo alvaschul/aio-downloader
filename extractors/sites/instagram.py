@@ -16,6 +16,7 @@ import re
 import shutil
 from typing import Dict, Optional, Any
 
+from .. import impersonation
 from ..base import BaseExtractor, ExtractorInfo
 from .pinterest_dl import _run_streaming
 
@@ -193,6 +194,7 @@ class InstagramExtractor(BaseExtractor):
                "--concurrent-fragments", "4"]
         if cookies:
             cmd += ["--cookies", str(cookies)]
+        cmd += impersonation.cli_args()
         if shutil.which("node"):
             cmd += ["--js-runtimes", "node"]
         cmd += [url]

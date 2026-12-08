@@ -18,6 +18,7 @@ import subprocess
 import threading
 import time
 
+from .. import impersonation
 from ..base import BaseExtractor, ExtractorInfo
 
 logger = logging.getLogger(__name__)
@@ -196,7 +197,8 @@ class PinterestExtractor(BaseExtractor):
                         progress_cb(pct, speed, None)
 
             v_rc, v_lines, v_timed_out = _run_streaming(
-                ["yt-dlp", "--newline", "-o", os.path.join(outdir, "%(title)s.%(ext)s"), target],
+                ["yt-dlp", "--newline", "-o", os.path.join(outdir, "%(title)s.%(ext)s")]
+                + impersonation.cli_args() + [target],
                 timeout=900,
                 line_cb=_video_line,
             )

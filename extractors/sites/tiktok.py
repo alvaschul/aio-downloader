@@ -14,6 +14,7 @@ import re
 import subprocess
 from typing import Dict, Optional, Any, Tuple
 
+from .. import impersonation
 from ..base import BaseExtractor, ExtractorInfo
 
 
@@ -139,6 +140,7 @@ class TikTokExtractor(BaseExtractor):
         outtpl = os.path.join(outdir, "%(title)s.%(ext)s")
         cmd = ["yt-dlp", "--newline", "-o", outtpl, "-f", fmt or "best",
                "--socket-timeout", "30", "--no-playlist"]
+        cmd += impersonation.cli_args()
         if cookies_path:
             cmd += ["--cookies", str(cookies_path)]
         cmd += [url]
