@@ -61,7 +61,8 @@ class SharePickerApiTests(unittest.TestCase):
                 "type": "DIRECTORY", "display_name": "1280", "size": 0}},
             {"id": "f1", "file_meta": {
                 "type": "FILE", "display_name": "a.mp4", "size": 10,
-                "extension": "mp4"}},
+                "extension": "mp4", "duration": 61,
+                "thumbnail": "https://www.pbqcken.com/thumbnails/x.jpg"}},
         ]
         with patch.object(cs, "_api_post",
                           lambda path, payload, timeout=30: _listing(files)):
@@ -74,6 +75,10 @@ class SharePickerApiTests(unittest.TestCase):
         self.assertEqual(data["entries"][0]["type"], "dir")
         self.assertIsNone(data["entries"][0]["size"])
         self.assertEqual(data["entries"][1]["size"], 10)
+        self.assertEqual(data["entries"][1]["thumbnail"],
+                         "https://www.pbqcken.com/thumbnails/x.jpg")
+        self.assertEqual(data["entries"][1]["duration"], 61)
+        self.assertIsNone(data["entries"][0]["thumbnail"])
 
     def test_share_list_rejects_other_sites_and_missing_url(self):
         resp = self.client.post(

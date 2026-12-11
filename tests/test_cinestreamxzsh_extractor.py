@@ -314,6 +314,33 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertIsNone(folder["file_count"])
         self.assertEqual(first_file["type"], "file")
         self.assertEqual(first_file["size"], 10)
+        # No cover/duration in the listing: null, placeholder in UI.
+        self.assertIsNone(first_file["thumbnail"])
+        self.assertIsNone(first_file["duration"])
+        self.assertIsNone(folder["thumbnail"])
+
+    def test_picker_listing_passes_through_thumbnail_and_duration(self):
+        thumb = ("https://www.pbqcken.com/thumbnails/xbox/123/"
+                 "abc.jpg")
+        files = [
+            {"id": "f1", "file_meta": {
+                "type": "FILE", "display_name": "a.mp4", "size": 10,
+                "extension": "mp4", "thumbnail": thumb, "duration": 754}},
+            # Non-http(s) thumbnail values are dropped, never rendered.
+            {"id": "f2", "file_meta": {
+                "type": "FILE", "display_name": "b.mp4", "size": 10,
+                "extension": "mp4",
+                "thumbnail": "javascript:alert(1)", "duration": 0}},
+        ]
+        with patch.object(cs, "_api_post",
+                          lambda path, payload, timeout=30:
+                          _listing(files)):
+            listing = list_picker_entries(SHARE_URL)
+        first, second = listing["entries"]
+        self.assertEqual(first["thumbnail"], thumb)
+        self.assertEqual(first["duration"], 754)
+        self.assertIsNone(second["thumbnail"])
+        self.assertIsNone(second["duration"])
 
     def test_picker_listing_opens_folder_and_forces_root(self):
         seen_dir_ids = []

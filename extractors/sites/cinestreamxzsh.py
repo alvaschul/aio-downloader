@@ -374,12 +374,23 @@ def list_picker_entries(url: str, dir_id: Optional[str] = None
         else:
             direct_files += 1
             direct_bytes += size or 0
+        # File entries carry a real cover image (file_meta.thumbnail,
+        # a CDN JPEG); directory entries do not.  Only pass through
+        # http(s) URLs — the picker renders this straight into <img>.
+        thumbnail = meta.get("thumbnail")
+        if not isinstance(thumbnail, str) or not thumbnail.startswith(
+                ("https://", "http://")):
+            thumbnail = None
+        duration = meta.get("duration")
         entries.append({
             "id": str(entry.get("id") or ""),
             "type": "dir" if is_dir else "file",
             "name": str(meta.get("display_name") or entry.get("id") or ""),
             "size": size,
             "extension": None if is_dir else meta.get("extension"),
+            "thumbnail": thumbnail,
+            "duration": (int(duration) if isinstance(duration, (int, float))
+                         and duration > 0 else None),
             # Unknown until the folder itself is listed; never fake it.
             "file_count": None,
         })
@@ -822,6 +833,10 @@ class CinestreamxzshExtractor(BaseExtractor):
                     "title": meta.get("display_name"),
                     "ext": meta.get("extension"),
                     "filesize": meta.get("size"),
+                    "thumbnail": (meta.get("thumbnail")
+                                  if isinstance(meta.get("thumbnail"), str)
+                                  and meta["thumbnail"].startswith(
+                                      ("https://", "http://")) else None),
                     "folder": f.get("_folder") or None,
                 })
             return {

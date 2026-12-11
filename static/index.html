@@ -173,7 +173,7 @@ form#downloadForm{display:contents}
 .prow:last-child{border-bottom:none}
 .prow.selected{background:#f3e2d8}
 .prow.inherited{opacity:.72}
-.pcheck{display:flex;align-items:center;justify-content:center;width:52px;flex:none;cursor:pointer;
+.pcheck{display:flex;align-items:center;justify-content:center;width:46px;flex:none;cursor:pointer;
   border-right:1px solid var(--hairline)}
 .pcheck input{position:absolute;opacity:0;width:1px;height:1px}
 .pcheck .box{width:26px;height:26px;border:2px solid var(--ink);background:var(--panel);
@@ -182,6 +182,13 @@ form#downloadForm{display:contents}
 .pcheck input:checked + .box{background:var(--accent);color:#fff}
 .pcheck input:focus-visible + .box{outline:2px solid var(--accent);outline-offset:2px}
 .pcheck input:disabled + .box{opacity:.45}
+.pthumb{flex:none;align-self:center;width:80px;height:45px;margin:7px 0 7px 7px;
+  border:1.5px solid var(--ink);background:var(--lcd);position:relative;overflow:hidden}
+.pthumb img{width:100%;height:100%;object-fit:cover;display:block}
+.pthumb::after{content:attr(data-glyph);position:absolute;inset:0;display:flex;
+  align-items:center;justify-content:center;font-family:var(--mono);font-size:17px;
+  font-weight:700;color:#6d7560}
+.pthumb.has-img::after{display:none}
 .pmain{flex:1;min-width:0;background:transparent;border:none;text-align:left;cursor:pointer;
   padding:10px 11px;color:var(--ink);font-family:var(--sans)}
 .pmain:disabled{cursor:default}
@@ -731,6 +738,12 @@ input.svc-input{outline:none}
         while (n >= 1024 && u < units.length - 1) { n /= 1024; u++; }
         return (u === 0 ? String(Math.round(n)) : n.toFixed(1)) + units[u];
     }
+    function fmtDuration(sec) {
+        sec = Math.round(Number(sec) || 0);
+        const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+        const mm = h ? String(m).padStart(2, '0') : String(m);
+        return `${h ? h + ':' : ''}${mm}:${String(s).padStart(2, '0')}`;
+    }
 
     // "9.4MiB of 927.6MiB" while the total is known, the downloaded amount
     // alone when it isn't, the final size on a finished card.
@@ -963,7 +976,7 @@ input.svc-input{outline:none}
     // dir/file ids; the server re-reads names/sizes from the share.
     const picker = {
         url: '', stack: [], listing: null,
-        cache: new Map(), stats: new Map(),
+        cache: new Map(), stats: new Map(), dirThumbs: new Map(),
         dirs: new Map(), files: new Map(),
         query: '', renderLimit: 100, seq: 0,
         loading: false, error: '', submitting: false,
@@ -1008,6 +1021,12 @@ input.svc-input{outline:none}
         };
         if (data.dir_id) picker.stats.set(data.dir_id, stats);
         if (dirId) picker.stats.set(dirId, stats);
+        // Folder rows have no cover of their own in the share API;
+        // once a folder has been listed, its first file's thumbnail
+        // stands in for it back in the parent listing.
+        const cover = (data.entries || []).find(e => e.thumbnail);
+        const coverDir = data.dir_id || dirId;
+        if (cover && coverDir) picker.dirThumbs.set(coverDir, cover.thumbnail);
         return data;
     }
 
@@ -1049,6 +1068,7 @@ input.svc-input{outline:none}
         picker.listing = null;
         picker.cache.clear();
         picker.stats.clear();
+        picker.dirThumbs.clear();
         picker.dirs.clear();
         picker.files.clear();
         picker.query = '';
@@ -1066,6 +1086,7 @@ input.svc-input{outline:none}
         picker.listing = null;
         picker.cache.clear();
         picker.stats.clear();
+        picker.dirThumbs.clear();
         picker.dirs.clear();
         picker.files.clear();
         picker.loading = false;
@@ -1194,10 +1215,15 @@ input.svc-input{outline:none}
                     (st.subfolders ? ` + ${st.subfolders} subfolder${st.subfolders === 1 ? '' : 's'}` : '') +
                     ' · tap name to open';
             } else {
-                meta = `${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}`;
+                meta = `${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}` +
+                    (entry.duration ? ` · ${fmtDuration(entry.duration)}` : '');
             }
+            const thumb = entry.thumbnail ||
+                (isDir ? picker.dirThumbs.get(entry.id) : null);
+            const thumbHtml = `<span class="pthumb${thumb ? ' has-img' : ''}" data-glyph="${isDir ? '▸' : '▶'}" aria-hidden="true">${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : ''}</span>`;
             return `<div class="prow${selected ? ' selected' : ''}${ancestor ? ' inherited' : ''}">
               <label class="pcheck"><input type="checkbox" data-picker-check data-kind="${entry.type}" data-id="${escapeHtml(entry.id)}" ${checked ? 'checked' : ''} ${ancestor || picker.loading ? 'disabled' : ''} aria-label="Select ${escapeHtml(entry.name)}"><span class="box">✓</span></label>
+              ${thumbHtml}
               <button class="pmain" type="button" ${isDir ? `data-picker-open="${escapeHtml(entry.id)}"` : `data-picker-file="${escapeHtml(entry.id)}"`} ${picker.loading ? 'disabled' : ''} aria-label="${isDir ? 'Open folder' : 'Toggle file'} ${escapeHtml(entry.name)}">
                 <span class="pname"><span class="ptag${isDir ? '' : ' file'}">${isDir ? 'DIR' : 'FILE'}</span>${escapeHtml(entry.name)}</span>
                 <span class="pmeta">${escapeHtml(meta)}</span>
