@@ -18,6 +18,7 @@ from .jwplyr import JwplyrExtractor
 from .detikwatch import DetikwatchExtractor
 from .jvplayer import JvplayerExtractor
 from .aceimg import AceimgExtractor
+from .cinestreamxzsh import CinestreamxzshExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -36,6 +37,7 @@ ExtractorRegistry.register("jwplyr", JwplyrExtractor)
 ExtractorRegistry.register("detikwatch", DetikwatchExtractor)
 ExtractorRegistry.register("jvplayer", JvplayerExtractor)
 ExtractorRegistry.register("aceimg", AceimgExtractor)
+ExtractorRegistry.register("cinestreamxzsh", CinestreamxzshExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -53,5 +55,6 @@ __all__ = [
     "DetikwatchExtractor",
     "JvplayerExtractor",
     "AceimgExtractor",
+    "CinestreamxzshExtractor",
     "GenericExtractor",
 ]
