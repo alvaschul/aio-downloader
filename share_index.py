@@ -14,6 +14,7 @@ import os
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -23,9 +24,12 @@ except Exception:  # pragma: no cover
     _platform_tools_dir = None
 
 INDEX_FILENAME = "share-index.sqlite3"
-# Delay between folder listings. With request latency this stays
-# well under ~3 requests/second against the share API.
+# Gentleness budget: at most ~3 listing requests/second against the
+# share API. Folder listings take ~1s+ each, so a few concurrent
+# workers with a small delay stays inside that budget while keeping
+# a 1,276-folder catalog build to minutes, not half an hour.
 DEFAULT_DELAY = 0.35
+DEFAULT_WORKERS = 3
 _LOCK = threading.Lock()
 
 
@@ -139,7 +143,7 @@ def _store_listing(conn, link_id, dir_id, folder_name, entries):
 
 
 def build(link_id, list_fn, delay=DEFAULT_DELAY, refresh=False,
-          sleep=time.sleep) -> dict:
+          sleep=time.sleep, workers=DEFAULT_WORKERS) -> dict:
     """Build/resume the index for *link_id* (blocking; run in a thread).
 
     ``list_fn(dir_id)`` returns picker-shaped entries for one
@@ -180,26 +184,65 @@ def build(link_id, list_fn, delay=DEFAULT_DELAY, refresh=False,
                     "WHERE link_id=?", (_now(), link_id))
             if delay:
                 sleep(delay)
-        while True:
+        # Reset any in-progress claims from a crashed/interrupted build.
+        with _LOCK, _connect() as conn:
+            conn.execute(
+                "UPDATE folders SET done=0 WHERE link_id=? AND done=2",
+                (link_id,))
+        stop = threading.Event()
+        first_error = []
+
+        def _claim():
             with _LOCK, _connect() as conn:
                 nxt = conn.execute(
                     "SELECT dir_id, name FROM folders "
                     "WHERE link_id=? AND done=0 ORDER BY name LIMIT 1",
                     (link_id,)).fetchone()
-            if nxt is None:
-                break
-            entries = list_fn(nxt["dir_id"])
-            with _LOCK, _connect() as conn:
-                _store_listing(conn, link_id, nxt["dir_id"],
-                               nxt["name"] or "", entries)
+                if nxt is None:
+                    return None
                 conn.execute(
-                    "UPDATE folders SET done=1 WHERE link_id=? AND dir_id=?",
+                    "UPDATE folders SET done=2 "
+                    "WHERE link_id=? AND dir_id=?",
                     (link_id, nxt["dir_id"]))
-                conn.execute(
-                    "UPDATE shares SET updated_at=? WHERE link_id=?",
-                    (_now(), link_id))
-            if delay:
-                sleep(delay)
+                return nxt["dir_id"], nxt["name"] or ""
+
+        def _work():
+            while not stop.is_set():
+                claimed = _claim()
+                if claimed is None:
+                    return
+                dir_id, folder_name = claimed
+                try:
+                    entries = list_fn(dir_id)
+                except Exception as exc:
+                    with _LOCK, _connect() as conn:
+                        conn.execute(
+                            "UPDATE folders SET done=0 "
+                            "WHERE link_id=? AND dir_id=?",
+                            (link_id, dir_id))
+                    if not first_error:
+                        first_error.append(exc)
+                    stop.set()
+                    return
+                with _LOCK, _connect() as conn:
+                    _store_listing(conn, link_id, dir_id,
+                                   folder_name, entries)
+                    conn.execute(
+                        "UPDATE folders SET done=1 "
+                        "WHERE link_id=? AND dir_id=?",
+                        (link_id, dir_id))
+                    conn.execute(
+                        "UPDATE shares SET updated_at=? WHERE link_id=?",
+                        (_now(), link_id))
+                if delay:
+                    sleep(delay)
+
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            futures = [pool.submit(_work) for _ in range(max(1, workers))]
+            for future in futures:
+                future.result()
+        if first_error:
+            raise first_error[0]
     except Exception as exc:
         with _LOCK, _connect() as conn:
             _set_state(conn, link_id, "error", error=str(exc)[:300])
