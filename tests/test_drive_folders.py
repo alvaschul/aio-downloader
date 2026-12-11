@@ -1,5 +1,6 @@
 """Drive folder picker tests: list/create endpoints (Drive faked)."""
 import os
+import types
 import unittest
 from unittest.mock import patch
 
@@ -16,6 +17,20 @@ class DriveFolderApiTests(unittest.TestCase):
 
     def setUp(self):
         os.environ["AIO_DOWNLOADER_DIR"] = _STATE
+        # Local venvs may lack the google packages (known signature);
+        # inject a fake module so the endpoints are testable anywhere.
+        self._real_mod = video_server._gdrive_mod
+        self._real_avail = video_server.GDRIVE_AVAILABLE
+        if video_server._gdrive_mod is None:
+            video_server._gdrive_mod = types.SimpleNamespace(
+                list_folders=lambda account=None: [],
+                create_folder=lambda name, account=None: {"id": "x",
+                                                          "name": name})
+            video_server.GDRIVE_AVAILABLE = True
+
+    def tearDown(self):
+        video_server._gdrive_mod = self._real_mod
+        video_server.GDRIVE_AVAILABLE = self._real_avail
 
     def test_list_folders(self):
         fake = [{"id": "f1", "name": "AIO Downloader"},
