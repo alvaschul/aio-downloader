@@ -247,7 +247,52 @@ def load_jobs():
         except Exception as e:
             logger.error(f"Failed to load jobs: {e}")
 
-def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None):
+def normalize_selection(selection):
+    """Validate a picker selection for storage on a job.
+
+    Only cinestreamxzsh supports selections today; its extractor
+    re-validates and re-reads names/sizes from the share at download
+    time, so what is stored here is just ids plus display hints.
+    Returns None for no/empty selection, raises ValueError if the
+    shape is malformed.
+    """
+    if selection is None:
+        return None
+    if not isinstance(selection, dict):
+        raise ValueError("selection must be an object with dirs/files lists")
+    normalized = {"dirs": [], "files": []}
+    for kind in ("dirs", "files"):
+        raw = selection.get(kind) or []
+        if not isinstance(raw, list) or len(raw) > 5000:
+            raise ValueError(f"selection.{kind} must be a list of at most 5000 items")
+        seen = set()
+        for item in raw:
+            if isinstance(item, str):
+                item = {"id": item}
+            if not isinstance(item, dict):
+                raise ValueError(f"selection.{kind} items must be objects")
+            item_id = str(item.get("id") or "").strip()
+            if not item_id or len(item_id) > 128 or not re.fullmatch(r"[A-Za-z0-9._-]+", item_id):
+                raise ValueError(f"selection.{kind} contains an invalid id")
+            if item_id in seen:
+                continue
+            seen.add(item_id)
+            entry = {"id": item_id}
+            if kind == "dirs":
+                entry["name"] = str(item.get("name") or "")[:200]
+            else:
+                parent = str(item.get("parent_dir_id") or "").strip()
+                if parent and (len(parent) > 128 or not re.fullmatch(r"[A-Za-z0-9._-]+", parent)):
+                    raise ValueError("selection.files contains an invalid parent_dir_id")
+                entry["parent_dir_id"] = parent
+                entry["folder"] = str(item.get("folder") or "")[:200]
+            normalized[kind].append(entry)
+    if not normalized["dirs"] and not normalized["files"]:
+        return None
+    return normalized
+
+
+def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None, selection=None):
     jobid = str(uuid.uuid4())
 
     # Format resolution: explicit choice > site rule for the host > default.
@@ -275,6 +320,7 @@ def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=N
         "cookies": str(cookies_path) if cookies_path else None,
         "cf_clearance": cf_clearance or None,
         "playlist_cap": int(playlist_cap) if playlist_cap else None,
+        "selection": normalize_selection(selection),
         "gdrive_folder": (str(gdrive_folder).strip() or None) if gdrive_folder else None,
         "gdrive_dest": drive_dest_label(gdrive_folder),
         "outdir": str(outdir or OUT_DIR),
@@ -667,6 +713,7 @@ def process_job(jobid):
     use_aria2 = job.get("use_aria2", False)
     cookies = job.get("cookies") or default_cookies_path()
     playlist_cap = job.get("playlist_cap")
+    selection = job.get("selection")
     cf_clearance = job.get("cf_clearance")
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
@@ -716,7 +763,7 @@ def process_job(jobid):
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name != "generic":
                 fmt_selector, _fmt_extra = resolve_format(fmt)
-                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance, playlist_cap=playlist_cap)
+                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance, playlist_cap=playlist_cap, selection=selection)
                 with CANCEL_LOCK:
                     CANCEL_EVENTS.pop(jobid, None)
                     ACTIVE_PROCS.pop(jobid, None)
@@ -925,6 +972,20 @@ if FLASK_AVAILABLE:
 
         gdrive_folder = (request.form.get("gdrive_folder") or "").strip() or None
 
+        selection = None
+        raw_selection = request.form.get("selection")
+        if raw_selection:
+            try:
+                selection = normalize_selection(json.loads(raw_selection))
+            except (TypeError, ValueError) as e:
+                return jsonify({"error": f"invalid selection: {e}"}), 400
+            if selection and len(urls) != 1:
+                return jsonify({"error": "a picker selection applies to one share link at a time"}), 400
+            if selection:
+                extractor = ExtractorRegistry.find_extractor(urls[0]) if EXTRACTORS_AVAILABLE else None
+                if not extractor or extractor.info.name != "cinestreamxzsh":
+                    return jsonify({"error": "picker selections are only supported for cinestreamxzsh share links"}), 400
+
         cookies_file = None
         if "cookies_file" in request.files and request.files["cookies_file"].filename:
             f = request.files["cookies_file"]
@@ -940,7 +1001,7 @@ if FLASK_AVAILABLE:
 
         job_ids = []
         for u in urls:
-            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap, gdrive_folder=gdrive_folder))
+            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap, gdrive_folder=gdrive_folder, selection=selection))
 
         if len(job_ids) == 1:
             return jsonify({"job_id": job_ids[0]})
@@ -1011,7 +1072,7 @@ if FLASK_AVAILABLE:
             # resolution from the ORIGINAL request (jobs saved before
             # format_requested existed fall back to their resolved format)
             orig_fmt = job.get("format_requested") if "format_requested" in job else job.get("format")
-            newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"))
+            newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"), selection=job.get("selection"))
             return jsonify({"new_job_id": newjid})
 
     @app.route("/api/cancel/<jobid>", methods=["POST"])
@@ -1106,6 +1167,41 @@ if FLASK_AVAILABLE:
         except Exception as e:
             logger.error(f"Error listing extractors: {e}")
             return jsonify({"error": str(e)}), 500
+
+    @app.route("/api/share/list", methods=["POST"])
+    def api_share_list():
+        """List one directory of a cinestreamxzsh share for the picker.
+
+        Body: {"url": share link, "dir_id": optional folder to open}.
+        Omitting dir_id lists the link's own directory (its dir_id if
+        it has one, else the share root); dir_id "" forces the root.
+        Folder counts/sizes are not in the share API, so folder
+        entries carry nulls until that folder is listed — the direct_*
+        totals describe the directory being returned.
+        """
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") or request.form.get("url")
+        if not url:
+            return jsonify({"error": "missing url"}), 400
+        if not EXTRACTORS_AVAILABLE:
+            return jsonify({"error": "Extractor system not available"}), 500
+        extractor = ExtractorRegistry.find_extractor(url)
+        if not extractor or extractor.info.name != "cinestreamxzsh" \
+                or not hasattr(extractor, "list_picker"):
+            return jsonify({
+                "error": "share listing is only supported for "
+                         "cinestreamxzsh share links"}), 400
+        if "dir_id" in data:
+            dir_id = data.get("dir_id") or ""
+        elif "dir_id" in request.form:
+            dir_id = request.form.get("dir_id") or ""
+        else:
+            dir_id = None
+        try:
+            return jsonify(extractor.list_picker(url, dir_id=dir_id))
+        except Exception as e:
+            logger.error(f"Error listing share: {e}")
+            return jsonify({"error": str(e)}), 502
 
     @app.route("/api/detect", methods=["POST"])
     def api_detect():

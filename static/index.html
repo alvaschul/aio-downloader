@@ -145,6 +145,65 @@ form#downloadForm{display:contents}
 .lcdline.loading{opacity:.72}
 .lcdline.error{background:#bd8a76;border-color:#7a4a38;color:#2a130c;box-shadow:inset 0 2px 5px rgba(42,19,12,.35)}
 
+
+/* ---------- share picker (cinestreamxzsh) ---------- */
+.picker{margin-top:12px;border:1.5px solid var(--ink);background:var(--panel-2);
+  padding:11px;box-shadow:3px 3px 0 var(--ink)}
+.picker[hidden]{display:none}
+.picker-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.picker-head .key.small{min-height:34px}
+.picker-nav{display:flex;gap:8px;align-items:stretch;margin-top:10px}
+.picker-nav .key.small{min-height:42px;flex:none}
+.picker-crumb{flex:1;min-width:0;background:var(--lcd);border:1.5px solid #6d7560;color:var(--lcd-ink);
+  font-family:var(--mono);font-size:11px;font-weight:700;letter-spacing:.08em;
+  padding:8px 10px;display:flex;align-items:center;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  box-shadow:inset 0 2px 5px rgba(34,39,29,.4)}
+.picker-search{margin-top:8px}
+.picker-search input{width:100%;background:var(--well);border:1.5px solid var(--ink);min-height:46px;
+  padding:0 12px;font-family:var(--mono);font-size:13px;color:var(--ink);outline:none;
+  box-shadow:inset 0 2px 0 rgba(20,20,20,.12)}
+.picker-search input::placeholder{color:#9a9a94}
+.picker-tools{display:grid;grid-template-columns:1fr 1fr 1fr;gap:7px;margin-top:8px}
+.picker-tools .key.small{min-height:42px;padding:0 6px;font-size:9.5px}
+.picker-status{font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);
+  text-transform:uppercase;margin-top:9px;line-height:1.6}
+.picker-list{margin-top:7px;border:1.5px solid var(--ink);background:var(--well);
+  max-height:430px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.prow{display:flex;align-items:stretch;border-bottom:1px solid var(--hairline);background:var(--well)}
+.prow:last-child{border-bottom:none}
+.prow.selected{background:#f3e2d8}
+.prow.inherited{opacity:.72}
+.pcheck{display:flex;align-items:center;justify-content:center;width:52px;flex:none;cursor:pointer;
+  border-right:1px solid var(--hairline)}
+.pcheck input{position:absolute;opacity:0;width:1px;height:1px}
+.pcheck .box{width:26px;height:26px;border:2px solid var(--ink);background:var(--panel);
+  display:flex;align-items:center;justify-content:center;font-family:var(--mono);
+  font-size:16px;font-weight:700;color:transparent;line-height:1}
+.pcheck input:checked + .box{background:var(--accent);color:#fff}
+.pcheck input:focus-visible + .box{outline:2px solid var(--accent);outline-offset:2px}
+.pcheck input:disabled + .box{opacity:.45}
+.pmain{flex:1;min-width:0;background:transparent;border:none;text-align:left;cursor:pointer;
+  padding:10px 11px;color:var(--ink);font-family:var(--sans)}
+.pmain:disabled{cursor:default}
+.pname{display:block;font-size:14px;font-weight:700;line-height:1.3;overflow-wrap:anywhere}
+.pmeta{display:block;font-family:var(--mono);font-size:9.5px;letter-spacing:.1em;color:var(--muted);
+  text-transform:uppercase;margin-top:3px;line-height:1.5}
+.ptag{display:inline-block;font-family:var(--mono);font-size:8.5px;font-weight:700;letter-spacing:.12em;
+  background:var(--ink);color:var(--panel);padding:1px 5px;margin-right:6px;vertical-align:2px}
+.ptag.file{background:var(--surface);color:var(--ink);border:1px solid var(--ink)}
+.popen{flex:none;display:flex;align-items:center;padding:0 12px;font-family:var(--mono);
+  font-size:18px;font-weight:700;color:var(--accent-deep)}
+.picker-empty{padding:24px 14px;text-align:center;font-family:var(--mono);font-size:11px;
+  letter-spacing:.12em;color:var(--muted);text-transform:uppercase;line-height:1.8}
+.picker-more{width:100%;margin-top:8px;min-height:44px}
+.picker-more[hidden]{display:none}
+.picker-summary{background:var(--dark-2);color:#c9c9c4;border:1.5px solid var(--ink);
+  font-family:var(--mono);font-size:11px;letter-spacing:.06em;line-height:1.65;
+  padding:9px 11px;margin-top:10px;box-shadow:inset 0 2px 8px rgba(0,0,0,.6)}
+.picker-summary b{color:#fff}
+.picker-download{min-height:56px;font-size:13px;letter-spacing:.14em;margin-top:8px;white-space:nowrap}
+.picker-download:disabled{opacity:.45;cursor:not-allowed}
+
 /* format key bank */
 .bank{display:grid;grid-template-columns:repeat(6,1fr);gap:7px;margin-top:8px}
 .fkey{background:var(--panel-2);border:1.5px solid var(--ink);min-height:52px;cursor:pointer;
@@ -372,6 +431,33 @@ input.svc-input{outline:none}
         <button class="key small" type="button" id="detectBtn" aria-label="Detect site" title="Detect site">Detect</button>
       </div>
 
+
+      <div id="sharePicker" class="picker" hidden>
+        <div class="picker-head">
+          <span class="lbl"><b>Share picker</b> — choose what to download</span>
+          <button class="key small ghost" type="button" id="pickerClose">Close</button>
+        </div>
+        <div class="picker-nav">
+          <button class="key small" type="button" id="pickerBack">← Back</button>
+          <div id="pickerCrumb" class="picker-crumb">SHARE ROOT</div>
+          <button class="key small" type="button" id="pickerRefresh" title="Reload this folder">↻</button>
+        </div>
+        <div class="picker-search">
+          <input id="pickerSearch" type="search" placeholder="SEARCH FOLDER / FILE NAME" autocomplete="off" aria-label="Search this folder">
+        </div>
+        <div class="picker-tools">
+          <button class="key small" type="button" id="pickerSelectView">Select view</button>
+          <button class="key small" type="button" id="pickerSelectNone">Select none</button>
+          <button class="key small" type="button" id="pickerClear">Clear all</button>
+        </div>
+        <div id="pickerStatus" class="picker-status" aria-live="polite"></div>
+        <div id="pickerList" class="picker-list"></div>
+        <button class="key small picker-more" type="button" id="pickerMore" hidden>Show more</button>
+        <div id="pickerSummary" class="picker-summary">NOTHING SELECTED</div>
+        <button class="transport-key picker-download" type="button" id="pickerDownload" disabled><span class="tri">▼</span><span id="pickerDownloadLabel">DOWNLOAD SELECTED</span></button>
+        <div class="hint">Check a folder to take everything inside it, or open it and pick single files. Folder count/size loads when the folder is opened or checked — the share itself does not provide it upfront.</div>
+      </div>
+
       <div style="margin-top:14px">
         <span class="lbl"><b>Format</b> — quality keys</span>
         <div class="bank" id="bank">
@@ -580,6 +666,21 @@ input.svc-input{outline:none}
         pasteBtn: document.getElementById('pasteBtn'),
         detectBtn: document.getElementById('detectBtn'),
         detectorResult: document.getElementById('detectorResult'),
+        sharePicker: document.getElementById('sharePicker'),
+        pickerClose: document.getElementById('pickerClose'),
+        pickerBack: document.getElementById('pickerBack'),
+        pickerCrumb: document.getElementById('pickerCrumb'),
+        pickerRefresh: document.getElementById('pickerRefresh'),
+        pickerSearch: document.getElementById('pickerSearch'),
+        pickerSelectView: document.getElementById('pickerSelectView'),
+        pickerSelectNone: document.getElementById('pickerSelectNone'),
+        pickerClear: document.getElementById('pickerClear'),
+        pickerStatus: document.getElementById('pickerStatus'),
+        pickerList: document.getElementById('pickerList'),
+        pickerMore: document.getElementById('pickerMore'),
+        pickerSummary: document.getElementById('pickerSummary'),
+        pickerDownload: document.getElementById('pickerDownload'),
+        pickerDownloadLabel: document.getElementById('pickerDownloadLabel'),
         jobsList: document.getElementById('jobsList'),
         clearBtn: document.getElementById('clearBtn'),
         filters: document.getElementById('filters'),
@@ -776,6 +877,9 @@ input.svc-input{outline:none}
     // URL typed/pasted/dropped: auto-match unless the well holds a custom
     // file or a profile for a different site the user picked themselves.
     function onUrlChanged() {
+        if (picker.url && els.url.value.trim() !== picker.url) {
+            els.sharePicker.hidden = true;
+        }
         const site = siteFromUrl(els.url.value.trim());
         if (!site) return;
         lastDetectedSite = site;
@@ -849,6 +953,389 @@ input.svc-input{outline:none}
         }
     }
 
+
+    // ----- Share picker (cinestreamxzsh) -----
+    // Detect on a cinestreamxzsh link lists the share root (or the
+    // folder the link points at). Folders open lazily — one listing
+    // call per folder — because the share API gives no folder
+    // count/size upfront; a folder's count/size appears once it has
+    // been opened or checked. Selection is submitted as explicit
+    // dir/file ids; the server re-reads names/sizes from the share.
+    const picker = {
+        url: '', stack: [], listing: null,
+        cache: new Map(), stats: new Map(),
+        dirs: new Map(), files: new Map(),
+        query: '', renderLimit: 100, seq: 0,
+        loading: false, error: '', submitting: false,
+    };
+    const PICKER_RENDER_STEP = 100;
+    const PICKER_STATS_FETCH_MAX = 20;
+
+    function pickerCurrentDir() {
+        return picker.stack.length ? picker.stack[picker.stack.length - 1].id : '';
+    }
+    function pickerCurrentName() {
+        return picker.stack.length ? picker.stack[picker.stack.length - 1].name : '';
+    }
+    function pickerAncestorSelected() {
+        return picker.stack.find(item => picker.dirs.has(item.id)) || null;
+    }
+    function pickerFiltered() {
+        if (!picker.listing) return [];
+        const q = picker.query.trim().toLowerCase();
+        if (!q) return picker.listing.entries;
+        return picker.listing.entries.filter(e =>
+            e.name.toLowerCase().includes(q) || e.id.toLowerCase().includes(q));
+    }
+
+    async function fetchPickerListing(dirId) {
+        // dirId null = the link's own directory (root or its dir_id).
+        const cacheKey = dirId === null ? '__link__' : dirId;
+        if (picker.cache.has(cacheKey)) return picker.cache.get(cacheKey);
+        const body = { url: picker.url };
+        if (dirId !== null) body.dir_id = dirId;
+        const response = await fetch(`${API_BASE}/share/list`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Share listing failed');
+        picker.cache.set(cacheKey, data);
+        picker.cache.set(data.dir_id || '', data);
+        const stats = {
+            count: data.direct_file_count, bytes: data.direct_total_bytes,
+            subfolders: data.direct_folder_count, loading: false, error: false,
+        };
+        if (data.dir_id) picker.stats.set(data.dir_id, stats);
+        if (dirId) picker.stats.set(dirId, stats);
+        return data;
+    }
+
+    async function showPickerDir(dirId, nextStack, preserveView = false) {
+        const seq = ++picker.seq;
+        picker.loading = true;
+        picker.error = '';
+        renderPicker();
+        try {
+            const listing = await fetchPickerListing(dirId);
+            if (seq !== picker.seq) return;
+            picker.stack = nextStack !== null ? nextStack
+                : (listing.dir_id ? [{ id: listing.dir_id, name: 'LINKED FOLDER' }] : []);
+            picker.listing = listing;
+            if (!preserveView) {
+                picker.query = '';
+                els.pickerSearch.value = '';
+                picker.renderLimit = PICKER_RENDER_STEP;
+            }
+        } catch (error) {
+            if (seq !== picker.seq) return;
+            picker.error = error.message;
+        } finally {
+            if (seq === picker.seq) {
+                picker.loading = false;
+                renderPicker();
+            }
+        }
+    }
+
+    function openSharePicker(url) {
+        if (picker.url === url && (picker.listing || picker.loading)) {
+            els.sharePicker.hidden = false;
+            renderPicker();
+            return;
+        }
+        picker.url = url;
+        picker.stack = [];
+        picker.listing = null;
+        picker.cache.clear();
+        picker.stats.clear();
+        picker.dirs.clear();
+        picker.files.clear();
+        picker.query = '';
+        els.pickerSearch.value = '';
+        picker.renderLimit = PICKER_RENDER_STEP;
+        picker.error = '';
+        els.sharePicker.hidden = false;
+        showPickerDir(null, null);
+    }
+    function hideSharePicker() { els.sharePicker.hidden = true; }
+    function resetSharePicker() {
+        picker.seq++;
+        picker.url = '';
+        picker.stack = [];
+        picker.listing = null;
+        picker.cache.clear();
+        picker.stats.clear();
+        picker.dirs.clear();
+        picker.files.clear();
+        picker.loading = false;
+        picker.error = '';
+        els.sharePicker.hidden = true;
+    }
+
+    async function ensureFolderStats(dirId) {
+        const known = picker.stats.get(dirId);
+        if (known && (known.loading || !known.error)) return;
+        picker.stats.set(dirId, { loading: true, error: false });
+        renderPicker();
+        try {
+            await fetchPickerListing(dirId);
+        } catch {
+            picker.stats.set(dirId, { loading: false, error: true });
+        }
+        renderPicker();
+    }
+
+    function selectPickerDir(entry, fetchStats = true) {
+        // Checking a folder supersedes picks inside it.
+        for (const [id, item] of [...picker.dirs]) {
+            if (id !== entry.id && item.path.includes(entry.id)) picker.dirs.delete(id);
+        }
+        for (const [id, item] of [...picker.files]) {
+            if (item.path.includes(entry.id)) picker.files.delete(id);
+        }
+        picker.dirs.set(entry.id, {
+            id: entry.id, name: entry.name,
+            path: [...picker.stack.map(x => x.id), entry.id],
+        });
+        if (fetchStats) ensureFolderStats(entry.id);
+    }
+    function selectPickerFile(entry) {
+        picker.files.set(entry.id, {
+            id: entry.id, name: entry.name, size: entry.size || 0,
+            parent_dir_id: pickerCurrentDir(), folder: pickerCurrentName(),
+            path: picker.stack.map(x => x.id),
+        });
+    }
+
+    function pickerSummaryHtml() {
+        const dirCount = picker.dirs.size;
+        const fileCount = picker.files.size;
+        if (!dirCount && !fileCount) return 'NOTHING SELECTED — CHECK A FOLDER OR FILE';
+        let knownFiles = fileCount;
+        let knownBytes = 0;
+        for (const f of picker.files.values()) knownBytes += f.size || 0;
+        let uncounted = 0;
+        let partial = 0;
+        for (const d of picker.dirs.values()) {
+            const st = picker.stats.get(d.id);
+            if (!st || st.loading || st.error) { uncounted++; continue; }
+            knownFiles += st.count || 0;
+            knownBytes += st.bytes || 0;
+            if (st.subfolders) partial++;
+        }
+        let line = `<b>${dirCount} FOLDER${dirCount === 1 ? '' : 'S'} · ${fileCount} FILE${fileCount === 1 ? '' : 'S'} SELECTED</b><br>`;
+        line += `${knownFiles} FILES · ${fmtBytes(knownBytes)}`;
+        if (uncounted) line += ` KNOWN + ${uncounted} FOLDER${uncounted === 1 ? '' : 'S'} UNCOUNTED`;
+        if (partial) line += ` + NESTED FOLDERS IN ${partial} PICK${partial === 1 ? '' : 'S'}`;
+        return line;
+    }
+
+    function renderPicker() {
+        if (els.sharePicker.hidden && !picker.url) return;
+        const ancestor = pickerAncestorSelected();
+        els.pickerCrumb.textContent = picker.stack.length
+            ? picker.stack.map(x => x.name).join(' / ')
+            : 'SHARE ROOT';
+        els.pickerBack.disabled = !picker.stack.length || picker.loading;
+        els.pickerRefresh.disabled = picker.loading || !picker.listing;
+        const filtered = pickerFiltered();
+        const shown = filtered.slice(0, picker.renderLimit);
+        if (picker.listing) {
+            const folders = picker.listing.direct_folder_count;
+            const files = picker.listing.direct_file_count;
+            els.pickerStatus.textContent =
+                `${folders.toLocaleString()} FOLDER${folders === 1 ? '' : 'S'} · ${files.toLocaleString()} FILE${files === 1 ? '' : 'S'}` +
+                (picker.query ? ` · ${filtered.length.toLocaleString()} MATCH` : '') +
+                (shown.length < filtered.length ? ` · SHOWING ${shown.length} OF ${filtered.length.toLocaleString()}` : '') +
+                (ancestor ? ` · INCLUDED VIA FOLDER “${ancestor.name}”` : '');
+        } else {
+            els.pickerStatus.textContent = picker.loading ? 'LISTING SHARE…' : '';
+        }
+        els.pickerSelectView.textContent = `Select view (${filtered.length.toLocaleString()})`;
+        els.pickerSelectView.disabled = picker.loading || !filtered.length || !!ancestor;
+        els.pickerSelectNone.disabled = picker.loading || !!ancestor ||
+            !filtered.some(e => picker.dirs.has(e.id) || picker.files.has(e.id));
+        els.pickerClear.disabled = !picker.dirs.size && !picker.files.size;
+        els.pickerMore.hidden = shown.length >= filtered.length;
+        els.pickerMore.textContent = `Show more (${(filtered.length - shown.length).toLocaleString()} more)`;
+        els.pickerSummary.innerHTML = pickerSummaryHtml();
+        const picked = picker.dirs.size + picker.files.size;
+        els.pickerDownload.disabled = !picked || picker.submitting;
+        els.pickerDownloadLabel.textContent = picker.submitting
+            ? 'QUEUING…' : `DOWNLOAD SELECTED${picked ? ` (${picked})` : ''}`;
+
+        if (picker.loading && !picker.listing) {
+            els.pickerList.innerHTML = '<div class="picker-empty">Listing share…<br>catalog roots take a few seconds</div>';
+            return;
+        }
+        if (picker.error && !picker.listing) {
+            els.pickerList.innerHTML = `<div class="picker-empty">✗ ${escapeHtml(picker.error)}<br><button class="key small" type="button" data-picker-retry style="margin-top:10px">Retry</button></div>`;
+            return;
+        }
+        if (!picker.listing) { els.pickerList.innerHTML = ''; return; }
+        if (!filtered.length) {
+            els.pickerList.innerHTML = `<div class="picker-empty">${picker.query ? 'No matches in this folder' : 'This folder is empty'}</div>`;
+            return;
+        }
+        els.pickerList.innerHTML = shown.map(entry => {
+            const isDir = entry.type === 'dir';
+            const selected = isDir ? picker.dirs.has(entry.id) : picker.files.has(entry.id);
+            const checked = selected || !!ancestor;
+            let meta;
+            if (ancestor) {
+                meta = `Included via folder “${ancestor.name}”`;
+            } else if (isDir) {
+                const st = picker.stats.get(entry.id);
+                if (!st) meta = 'Open or check to count · tap name to open';
+                else if (st.loading) meta = 'Counting…';
+                else if (st.error) meta = 'Count failed — open to retry';
+                else meta = `${st.count} file${st.count === 1 ? '' : 's'} · ${fmtBytes(st.bytes)}` +
+                    (st.subfolders ? ` + ${st.subfolders} subfolder${st.subfolders === 1 ? '' : 's'}` : '') +
+                    ' · tap name to open';
+            } else {
+                meta = `${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}`;
+            }
+            return `<div class="prow${selected ? ' selected' : ''}${ancestor ? ' inherited' : ''}">
+              <label class="pcheck"><input type="checkbox" data-picker-check data-kind="${entry.type}" data-id="${escapeHtml(entry.id)}" ${checked ? 'checked' : ''} ${ancestor || picker.loading ? 'disabled' : ''} aria-label="Select ${escapeHtml(entry.name)}"><span class="box">✓</span></label>
+              <button class="pmain" type="button" ${isDir ? `data-picker-open="${escapeHtml(entry.id)}"` : `data-picker-file="${escapeHtml(entry.id)}"`} ${picker.loading ? 'disabled' : ''} aria-label="${isDir ? 'Open folder' : 'Toggle file'} ${escapeHtml(entry.name)}">
+                <span class="pname"><span class="ptag${isDir ? '' : ' file'}">${isDir ? 'DIR' : 'FILE'}</span>${escapeHtml(entry.name)}</span>
+                <span class="pmeta">${escapeHtml(meta)}</span>
+              </button>
+              ${isDir ? '<span class="popen">›</span>' : ''}
+            </div>`;
+        }).join('');
+        if (picker.error) {
+            els.pickerStatus.textContent += ` · ✗ ${picker.error}`;
+        }
+    }
+
+    els.pickerClose.addEventListener('click', hideSharePicker);
+    els.pickerBack.addEventListener('click', () => {
+        if (!picker.stack.length) return;
+        const nextStack = picker.stack.slice(0, -1);
+        showPickerDir(nextStack.length ? nextStack[nextStack.length - 1].id : '', nextStack);
+    });
+    els.pickerRefresh.addEventListener('click', () => {
+        picker.cache.delete(pickerCurrentDir());
+        picker.cache.delete('__link__');
+        showPickerDir(pickerCurrentDir(), picker.stack, true);
+    });
+    els.pickerSearch.addEventListener('input', () => {
+        picker.query = els.pickerSearch.value;
+        picker.renderLimit = PICKER_RENDER_STEP;
+        renderPicker();
+    });
+    els.pickerMore.addEventListener('click', () => {
+        picker.renderLimit += PICKER_RENDER_STEP;
+        renderPicker();
+    });
+    els.pickerSelectView.addEventListener('click', () => {
+        if (pickerAncestorSelected()) return;
+        const freshDirs = [];
+        for (const entry of pickerFiltered()) {
+            if (entry.type === 'dir') {
+                if (!picker.dirs.has(entry.id)) freshDirs.push(entry);
+                selectPickerDir(entry, false);
+            } else {
+                selectPickerFile(entry);
+            }
+        }
+        // Counting is one API call per folder: only auto-count a
+        // handful, never a select-all on a catalog root.
+        if (freshDirs.length <= PICKER_STATS_FETCH_MAX) {
+            freshDirs.forEach(e => ensureFolderStats(e.id));
+        }
+        renderPicker();
+    });
+    els.pickerSelectNone.addEventListener('click', () => {
+        for (const entry of pickerFiltered()) {
+            picker.dirs.delete(entry.id);
+            picker.files.delete(entry.id);
+        }
+        renderPicker();
+    });
+    els.pickerClear.addEventListener('click', () => {
+        picker.dirs.clear();
+        picker.files.clear();
+        renderPicker();
+    });
+    els.pickerList.addEventListener('change', (e) => {
+        const cb = e.target.closest('[data-picker-check]');
+        if (!cb || !picker.listing) return;
+        const entry = picker.listing.entries.find(x => x.id === cb.dataset.id);
+        if (!entry) return;
+        if (entry.type === 'dir') {
+            if (cb.checked) selectPickerDir(entry);
+            else picker.dirs.delete(entry.id);
+        } else {
+            if (cb.checked) selectPickerFile(entry);
+            else picker.files.delete(entry.id);
+        }
+        renderPicker();
+    });
+    els.pickerList.addEventListener('click', (e) => {
+        if (e.target.closest('[data-picker-retry]')) {
+            showPickerDir(picker.listing ? pickerCurrentDir() : null,
+                          picker.listing ? picker.stack : null);
+            return;
+        }
+        const openBtn = e.target.closest('[data-picker-open]');
+        if (openBtn && picker.listing) {
+            const entry = picker.listing.entries.find(x => x.id === openBtn.dataset.pickerOpen);
+            if (entry) showPickerDir(entry.id, [...picker.stack, { id: entry.id, name: entry.name }]);
+            return;
+        }
+        const fileBtn = e.target.closest('[data-picker-file]');
+        if (fileBtn && picker.listing && !pickerAncestorSelected()) {
+            const entry = picker.listing.entries.find(x => x.id === fileBtn.dataset.pickerFile);
+            if (!entry) return;
+            if (picker.files.has(entry.id)) picker.files.delete(entry.id);
+            else selectPickerFile(entry);
+            renderPicker();
+        }
+    });
+
+    async function downloadSelected() {
+        const picked = picker.dirs.size + picker.files.size;
+        if (!picked || picker.submitting) return;
+        if (els.url.value.trim() !== picker.url) {
+            showToast('URL changed — Detect again to pick from this link', 'err');
+            return;
+        }
+        const selection = {
+            dirs: [...picker.dirs.values()].map(d => ({ id: d.id, name: d.name })),
+            files: [...picker.files.values()].map(f => ({
+                id: f.id, parent_dir_id: f.parent_dir_id, folder: f.folder,
+            })),
+        };
+        const formData = new FormData();
+        formData.append('url', picker.url);
+        formData.append('format', els.format.value);
+        formData.append('selection', JSON.stringify(selection));
+        if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
+        formData.append('use_aria2', 'false');
+        appendCookies(formData);
+        if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
+        picker.submitting = true;
+        renderPicker();
+        try {
+            const response = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
+            if (!response.ok) { const d = await response.json().catch(()=>({})); throw new Error(d.error || 'Download request failed'); }
+            const data = await response.json();
+            showToast(`Queued selected • ${data.job_id.slice(0,8)}`, 'ok');
+            picker.dirs.clear();
+            picker.files.clear();
+            switchTab('queue');
+        } catch (error) {
+            showToast(`Error: ${error.message}`, 'err');
+        } finally {
+            picker.submitting = false;
+            renderPicker();
+        }
+    }
+    els.pickerDownload.addEventListener('click', downloadSelected);
+
     // ----- Batch label -----
     function updateBatchLabel() {
         const raw = els.batchUrls.value.trim();
@@ -878,6 +1365,7 @@ input.svc-input{outline:none}
             const data = await response.json();
             showToast(`Queued • ${data.job_id.slice(0,8)}`, 'ok');
             document.getElementById('downloadForm').reset();
+            resetSharePicker();
             clearWell();
             refreshFormatUI(); refreshAria2UI(); refreshCookiesLabel(); updateBatchLabel();
             setDetector('▸ AWAITING SIGNAL — PASTE A URL, HIT DETECT', '');
@@ -940,7 +1428,10 @@ input.svc-input{outline:none}
             els.detectorResult.title = data.description || '';
             if (data.default_format) { els.format.value = data.default_format; refreshFormatUI(); }
             if (data.extractor) { lastDetectedSite = String(data.extractor).toLowerCase(); autoMatchProfile(lastDetectedSite); }
+            if (data.extractor === 'cinestreamxzsh') openSharePicker(url);
+            else hideSharePicker();
         } catch (error) {
+            hideSharePicker();
             setDetector(`✗ ${error.message}`, 'error');
         }
     }

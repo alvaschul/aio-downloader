@@ -11,6 +11,8 @@ from extractors.sites.cinestreamxzsh import (
     CinestreamxzshExtractor,
     decrypt_download_url,
     download_share,
+    list_picker_entries,
+    normalize_selection,
     parse_link,
 )
 
@@ -127,7 +129,7 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         shutil.rmtree(self.outdir, ignore_errors=True)
 
     def _run(self, files, payloads, url=SHARE_URL, progress_cb=None,
-             folder_files=None, playlist_cap=None):
+             folder_files=None, playlist_cap=None, selection=None):
         """payloads: bytes served by the fake CDN, in call order.
 
         ``files`` is the root listing; ``folder_files`` maps a
@@ -154,7 +156,8 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         with patch.object(cs, "_api_post", fake_api), \
                 patch.object(cs, "urlopen", fake_open):
             result = download_share(url, self.outdir, progress_cb,
-                                    playlist_cap=playlist_cap)
+                                    playlist_cap=playlist_cap,
+                                    selection=selection)
         return result, calls
 
     def test_downloads_all_files_recursing_into_folders(self):
@@ -282,6 +285,141 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertTrue(ok, msg)
         self.assertEqual(sorted(os.listdir(self.outdir)),
                          ["1279 - same.mp4", "same.mp4"])
+
+
+    def test_picker_listing_shape_and_lazy_folder_stats(self):
+        files = [
+            _dir("dir-00001", "1280"),
+            _file("f1", "a.mp4", 10),
+            _file("f2", "b.mp4", 20),
+        ]
+
+        def fake_api(path, payload, timeout=30):
+            self.assertEqual(path, "/v1/h5_open_data")
+            # Picker pages are larger so a catalog root stays cheap.
+            self.assertEqual(payload["page_size"], 200)
+            return _listing(files)
+
+        with patch.object(cs, "_api_post", fake_api):
+            listing = list_picker_entries(SHARE_URL)
+        self.assertTrue(listing["is_root"])
+        self.assertEqual(listing["direct_file_count"], 2)
+        self.assertEqual(listing["direct_folder_count"], 1)
+        self.assertEqual(listing["direct_total_bytes"], 30)
+        self.assertTrue(listing["has_subfolders"])
+        folder, first_file = listing["entries"][0], listing["entries"][1]
+        self.assertEqual(folder["type"], "dir")
+        # The share API gives no folder count/size: null, never faked.
+        self.assertIsNone(folder["size"])
+        self.assertIsNone(folder["file_count"])
+        self.assertEqual(first_file["type"], "file")
+        self.assertEqual(first_file["size"], 10)
+
+    def test_picker_listing_opens_folder_and_forces_root(self):
+        seen_dir_ids = []
+
+        def fake_api(path, payload, timeout=30):
+            seen_dir_ids.append(payload.get("dir_id") or "")
+            if payload.get("dir_id"):
+                return _listing([_file("f1", "inside.mp4", 4)])
+            return _listing([_dir("dir-00001", "1280")])
+
+        url = SHARE_URL + "&dir_id=dir-00001"
+        with patch.object(cs, "_api_post", fake_api):
+            opened = list_picker_entries(url)          # link's own folder
+            root = list_picker_entries(url, dir_id="")  # forced root
+        self.assertEqual(seen_dir_ids, ["dir-00001", ""])
+        self.assertEqual(opened["entries"][0]["name"], "inside.mp4")
+        self.assertFalse(opened["is_root"])
+        self.assertEqual(root["entries"][0]["name"], "1280")
+        self.assertTrue(root["is_root"])
+
+    def test_selection_downloads_folder_plus_file_and_dedupes(self):
+        files = [
+            _dir("dir-00001", "1280"),
+            _dir("dir-00002", "1279"),
+            _file("f9", "root.mp4", 4),
+        ]
+        selection = {
+            "dirs": [{"id": "dir-00001", "name": "1280"}],
+            "files": [
+                # Also inside the selected folder: downloaded once.
+                {"id": "f1", "parent_dir_id": "dir-00001",
+                 "folder": "1280"},
+                {"id": "f3", "parent_dir_id": "dir-00002",
+                 "folder": "1279"},
+            ],
+        }
+        (ok, msg), calls = self._run(
+            files, [b"aaaa", b"bbbb", b"cccc"], selection=selection,
+            folder_files={
+                "dir-00001": [_file("f1", "a.mp4", 4),
+                              _file("f2", "b.mp4", 4)],
+                "dir-00002": [_file("f3", "c.mp4", 4)],
+            })
+        self.assertTrue(ok, msg)
+        self.assertIn("3 files", msg)
+        self.assertEqual(sorted(os.listdir(self.outdir)),
+                         ["a.mp4", "b.mp4", "c.mp4"])
+        resolves = [c[1]["file_id"] for c in calls
+                    if c[0] == "/v1/h5/download_file_url"]
+        self.assertEqual(resolves, ["f1", "f2", "f3"])
+
+    def test_selection_bypasses_no_cap_catalog_guard(self):
+        # The selection is the bound: a folder bigger than the
+        # no-cap guard still downloads when explicitly picked.
+        files = [_dir("dir-00001", "1280")]
+        selection = {"dirs": [{"id": "dir-00001", "name": "1280"}],
+                     "files": []}
+        with patch.object(cs, "_NO_CAP_MAX_FILES", 2):
+            (ok, msg), _calls = self._run(
+                files, [b"aaaa", b"bbbb", b"cccc"], selection=selection,
+                folder_files={"dir-00001": [
+                    _file("f1", "a.mp4", 4), _file("f2", "b.mp4", 4),
+                    _file("f3", "c.mp4", 4)]})
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(os.listdir(self.outdir)), 3)
+
+    def test_selection_sanity_limit_refuses_absurd_total(self):
+        files = [_dir("dir-00001", "1280")]
+        selection = {"dirs": [{"id": "dir-00001", "name": "1280"}],
+                     "files": []}
+        with patch.object(cs, "_SELECTION_MAX_FILES", 2):
+            (ok, msg), calls = self._run(
+                files, [], selection=selection,
+                folder_files={"dir-00001": [
+                    _file("f1", "a.mp4", 4), _file("f2", "b.mp4", 4),
+                    _file("f3", "c.mp4", 4)]})
+        self.assertFalse(ok)
+        self.assertIn("safety limit", msg)
+        self.assertIn("split the selection", msg)
+        self.assertEqual(os.listdir(self.outdir), [])
+        resolves = [c for c in calls
+                    if c[0] == "/v1/h5/download_file_url"]
+        self.assertEqual(resolves, [])
+
+    def test_selection_stale_file_is_truthful_error(self):
+        files = [_dir("dir-00001", "1280")]
+        selection = {"dirs": [], "files": [
+            {"id": "gone", "parent_dir_id": "dir-00001",
+             "folder": "1280"}]}
+        (ok, msg), _calls = self._run(
+            files, [], selection=selection,
+            folder_files={"dir-00001": [_file("f1", "a.mp4", 4)]})
+        self.assertFalse(ok)
+        self.assertIn("no longer in this share", msg)
+        self.assertEqual(os.listdir(self.outdir), [])
+
+    def test_normalize_selection_validation(self):
+        self.assertEqual(normalize_selection(None),
+                         {"dirs": [], "files": []})
+        deduped = normalize_selection(
+            {"dirs": ["dir-00001", {"id": "dir-00001", "name": "x"}]})
+        self.assertEqual(len(deduped["dirs"]), 1)
+        with self.assertRaises(ValueError):
+            normalize_selection({"dirs": [{"id": "bad id!"}]})
+        with self.assertRaises(ValueError):
+            normalize_selection({"files": "f1"})
 
     def test_extract_info_lists_entries(self):
         files = [
