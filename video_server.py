@@ -402,7 +402,29 @@ def normalize_selection(selection):
                 entry["parent_dir_id"] = parent
                 entry["folder"] = str(item.get("folder") or "")[:200]
             normalized[kind].append(entry)
-    if not normalized["dirs"] and not normalized["files"]:
+    raw_entries = selection.get("entries") or []
+    if raw_entries:
+        if not isinstance(raw_entries, list) or len(raw_entries) > 500:
+            raise ValueError("selection.entries must be a list of at most 500 items")
+        entries = []
+        seen_entries = set()
+        for item in raw_entries:
+            if isinstance(item, str):
+                item = {"id": item}
+            if not isinstance(item, dict):
+                raise ValueError("selection.entries items must be objects")
+            entry_id = str(item.get("id") or "").strip()
+            if not re.fullmatch(r"[A-Za-z0-9_-]{6,20}", entry_id):
+                raise ValueError("selection.entries contains an invalid id")
+            if entry_id in seen_entries:
+                continue
+            seen_entries.add(entry_id)
+            entries.append({"id": entry_id,
+                            "title": str(item.get("title") or "")[:200]})
+        if entries:
+            normalized["entries"] = entries
+    if not normalized["dirs"] and not normalized["files"] \
+            and not normalized.get("entries"):
         return None
     return normalized
 
@@ -663,6 +685,26 @@ def _stream_ytdlp(cmd, progress_cb=None, on_proc=None, on_item=None, label="yt-d
     return True, "Downloaded"
 
 
+def _ytdlp_flat_playlist(url, cookies_path=None):
+    """yt-dlp flat playlist extraction -> parsed JSON dict."""
+    import subprocess
+    cmd = ["yt-dlp", "--flat-playlist", "--dump-single-json",
+           "--no-warnings", "--socket-timeout", "30"]
+    cookies = cookies_path or default_cookies_path()
+    if cookies:
+        cmd += ["--cookies", str(cookies)]
+    if _impersonation is not None:
+        cmd += _impersonation.cli_args()
+    if which("node"):
+        cmd += ["--js-runtimes", "node"]
+    cmd += [url]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+    if proc.returncode != 0:
+        tail = (proc.stderr or proc.stdout or "").strip().splitlines()
+        raise RuntimeError(tail[-1][:200] if tail else "yt-dlp failed")
+    return json.loads(proc.stdout)
+
+
 def run_yt_dlp_download(url, outdir, fmt, cookies_path=None, progress_cb=None, on_proc=None, on_item=None, playlist_cap=None):
     outtpl = str(Path(outdir) / "%(title)s.%(ext)s")
     selector, extra = resolve_format(fmt)
@@ -840,6 +882,78 @@ def maybe_upload(jobid):
             for fp in claimed_now:
                 CLAIMED_FILES.discard(str(fp))
 
+def _download_playlist_selection(jobid, job, entries, outdir, fmt,
+                                 cookies, use_aria2, force, progress_cb):
+    """Download exactly the picker-selected YouTube entries.
+
+    Per-entry failure isolation (one bad video does not stop the
+    rest), ledger skips for entries already in Drive, and a
+    file_sources map so uploads record youtube:<id> identities.
+    """
+    total = len(entries)
+    downloaded = 0
+    skipped = 0
+    errors = []
+    file_sources = {}
+    for index, entry in enumerate(entries, start=1):
+        with JOBS_LOCK:
+            if jobid in JOBS:
+                JOBS[jobid]["playlist_item"] = index
+                JOBS[jobid]["playlist_total"] = total
+                save_jobs()
+        video_id = entry["id"]
+        if LEDGER_AVAILABLE and not force:
+            if _ledger.lookup(source_key=f"youtube:{video_id}"):
+                skipped += 1
+                progress_cb(index * 100.0 / total,
+                            f"{index}/{total} entries", None, None, None)
+                continue
+        before = {str(p) for p in outdir.iterdir() if p.is_file()}
+
+        def _entry_cb(pct, speed, err, downloaded_bytes=None, total_bytes=None,
+                      _index=index):
+            overall = ((_index - 1) + (pct or 0) / 100.0) * 100.0 / total
+            progress_cb(overall, speed, err, downloaded_bytes, total_bytes)
+
+        def _register(proc):
+            with CANCEL_LOCK:
+                ACTIVE_PROCS[jobid] = proc
+
+        entry_url = f"https://www.youtube.com/watch?v={video_id}"
+        if use_aria2:
+            ok, msg = run_yt_dlp_download_using_external_aria2(
+                entry_url, outdir, fmt, cookies, progress_cb=_entry_cb,
+                on_proc=_register)
+        else:
+            ok, msg = run_yt_dlp_download(
+                entry_url, outdir, fmt, cookies, progress_cb=_entry_cb,
+                on_proc=_register)
+        if ok:
+            downloaded += 1
+            for path in outdir.iterdir():
+                if path.is_file() and str(path) not in before:
+                    file_sources[str(path)] = f"youtube:{video_id}"
+        else:
+            errors.append(f"{entry.get('title') or video_id}: {msg}"[:160])
+    with JOBS_LOCK:
+        if jobid in JOBS:
+            if skipped:
+                JOBS[jobid]["skipped_count"] = skipped
+            if file_sources:
+                JOBS[jobid]["file_sources"] = file_sources
+            save_jobs()
+    skip_note = f" · {skipped} skipped — already in Drive" if skipped else ""
+    if downloaded == 0 and skipped and not errors:
+        return True, f"{skipped} skipped — already in Drive (nothing new to download)"
+    if downloaded == 0:
+        return False, ("playlist selection failed: "
+                       + ("; ".join(errors)[:240] or "no entries downloaded"))
+    message = f"downloaded {downloaded} of {total} selected entries{skip_note}"
+    if errors:
+        message += f" · {len(errors)} failed: {'; '.join(errors)[:200]}"
+    return True, message
+
+
 def process_job(jobid):
     with JOBS_LOCK:
         job = JOBS.get(jobid)
@@ -927,6 +1041,39 @@ def process_job(jobid):
                 job["finished_at"] = str(datetime.utcnow())
                 save_jobs()
             return
+
+    if selection and selection.get("entries"):
+        try:
+            success, message = _download_playlist_selection(
+                jobid, job, selection["entries"], outdir, fmt, cookies,
+                use_aria2, force, _cb)
+        except InterruptedError:
+            success, message = False, "cancelled"
+        with CANCEL_LOCK:
+            CANCEL_EVENTS.pop(jobid, None)
+            ACTIVE_PROCS.pop(jobid, None)
+            cancelled = jobid in CANCELLED
+            CANCELLED.discard(jobid)
+        if cancelled:
+            with JOBS_LOCK:
+                job["status"] = "cancelled"
+                job["message"] = "Cancelled by user"
+                job["finished_at"] = str(datetime.utcnow())
+                save_jobs()
+            return
+        with JOBS_LOCK:
+            job["status"] = "uploading" if success else "error"
+            job["finished_at"] = str(datetime.utcnow())
+            job["message"] = message
+            job["progress"] = 100.0 if success else job.get("progress", 0.0)
+            save_jobs()
+        if success:
+            with UPLOAD_LOCK:
+                maybe_upload(jobid)
+            with JOBS_LOCK:
+                job["status"] = "done"
+                save_jobs()
+        return
 
     # Route any registered site extractor (except generic fallback) through its
     # own download() — e.g. streamrizz (custom HLS resolver) or playmogo (reports
@@ -1300,7 +1447,10 @@ if FLASK_AVAILABLE:
                 return jsonify({"error": "a picker selection applies to one share link at a time"}), 400
             if selection:
                 extractor = ExtractorRegistry.find_extractor(urls[0]) if EXTRACTORS_AVAILABLE else None
-                if not extractor or extractor.info.name != "cinestreamxzsh":
+                if selection.get("entries"):
+                    if "youtube.com" not in urls[0] and "youtu.be" not in urls[0]:
+                        return jsonify({"error": "playlist entry selections are only supported for YouTube links"}), 400
+                elif not extractor or extractor.info.name != "cinestreamxzsh":
                     return jsonify({"error": "picker selections are only supported for cinestreamxzsh share links"}), 400
 
         cookies_file = None
@@ -1708,6 +1858,71 @@ if FLASK_AVAILABLE:
         result["index"] = _share_index.status(link_id)
         result["link_id"] = link_id
         return jsonify(result)
+
+    @app.route("/api/playlist/list", methods=["POST"])
+    def api_playlist_list():
+        """List a YouTube playlist's entries for the picker.
+
+        Flat extraction only (title/thumbnail/duration — sizes are
+        not known without resolving every entry, so none are faked).
+        Cookies from the well apply when sent as cookies_text.
+        """
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") or request.form.get("url")
+        if not url:
+            return jsonify({"error": "missing url"}), 400
+        if ("youtube.com" not in url and "youtu.be" not in url) \
+                or "list=" not in url:
+            return jsonify({
+                "error": "playlist listing needs a YouTube playlist "
+                         "link (with list=)"}), 400
+        cookies_text = data.get("cookies_text") or ""
+        cookies_path = None
+        if cookies_text.strip():
+            cookies_path = COOKIES_DIR / f"playlist-{uuid.uuid4()}-cookies.txt"
+            cookies_path.write_text(cookies_text)
+        try:
+            info = _ytdlp_flat_playlist(url, cookies_path)
+        except Exception as e:
+            return jsonify({"error": f"playlist listing failed: {e}"}), 502
+        finally:
+            if cookies_path:
+                try:
+                    cookies_path.unlink()
+                except OSError:
+                    pass
+        entries = []
+        for entry in (info.get("entries") or []):
+            if not entry or not entry.get("id"):
+                continue
+            thumbs = entry.get("thumbnails") or []
+            thumb = None
+            for candidate in thumbs:
+                if candidate.get("url"):
+                    thumb = candidate["url"]
+                    if (candidate.get("width") or 0) >= 320:
+                        break
+            entries.append({
+                "id": entry["id"],
+                "title": entry.get("title") or entry["id"],
+                "duration": entry.get("duration"),
+                "thumbnail": thumb,
+                "url": f"https://www.youtube.com/watch?v={entry['id']}",
+            })
+        total = len(entries)
+        entries = entries[:500]
+        if LEDGER_AVAILABLE and entries:
+            rows = _ledger.lookup_many([
+                {"source_key": f"youtube:{e['id']}"} for e in entries])
+            for entry, row in zip(entries, rows):
+                entry["in_drive"] = row is not None
+        return jsonify({
+            "extractor": "youtube",
+            "title": info.get("title") or "YouTube playlist",
+            "entries": entries,
+            "total": total,
+            "truncated": total > len(entries),
+        })
 
     @app.route("/api/detect", methods=["POST"])
     def api_detect():

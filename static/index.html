@@ -482,6 +482,31 @@ input.svc-input{outline:none}
         <div class="hint">Check a folder to take everything inside it, or open it and pick single files. Folder count/size loads when the folder is opened or checked — the share itself does not provide it upfront.</div>
       </div>
 
+      <div id="playlistPicker" class="picker" hidden>
+        <div class="picker-head">
+          <span class="lbl"><b>Playlist picker</b> — choose videos</span>
+          <button class="key small ghost" type="button" id="plClose">Close</button>
+        </div>
+        <div class="picker-nav">
+          <div id="plTitle" class="picker-crumb">PLAYLIST</div>
+          <button class="key small" type="button" id="plRefresh" title="Reload playlist">↻</button>
+        </div>
+        <div class="picker-search">
+          <input id="plSearch" type="search" placeholder="FILTER BY TITLE" autocomplete="off" aria-label="Filter playlist">
+        </div>
+        <div class="picker-tools">
+          <button class="key small" type="button" id="plSelectView">Select view</button>
+          <button class="key small" type="button" id="plSelectNone">Select none</button>
+          <button class="key small" type="button" id="plClear">Clear all</button>
+        </div>
+        <div id="plStatus" class="picker-status" aria-live="polite"></div>
+        <div id="plList" class="picker-list"></div>
+        <button class="key small picker-more" type="button" id="plMore" hidden>Show more</button>
+        <div id="plSummary" class="picker-summary">NOTHING SELECTED</div>
+        <button class="transport-key picker-download" type="button" id="plDownload" disabled><span class="tri">▼</span><span id="plDownloadLabel">DOWNLOAD SELECTED</span></button>
+        <div class="hint">Sizes are known only after a video resolves, so the summary counts videos + total runtime. IN DRIVE videos skip unless Force re-download (below) is on.</div>
+      </div>
+
       <div style="margin-top:14px">
         <span class="lbl"><b>Format</b> — quality keys</span>
         <div class="bank" id="bank">
@@ -735,6 +760,20 @@ input.svc-input{outline:none}
         pickerIndexBtn: document.getElementById('pickerIndexBtn'),
         forceRedownload: document.getElementById('forceRedownload'),
         forceSwitch: document.getElementById('forceSwitch'),
+        playlistPicker: document.getElementById('playlistPicker'),
+        plClose: document.getElementById('plClose'),
+        plTitle: document.getElementById('plTitle'),
+        plRefresh: document.getElementById('plRefresh'),
+        plSearch: document.getElementById('plSearch'),
+        plSelectView: document.getElementById('plSelectView'),
+        plSelectNone: document.getElementById('plSelectNone'),
+        plClear: document.getElementById('plClear'),
+        plStatus: document.getElementById('plStatus'),
+        plList: document.getElementById('plList'),
+        plMore: document.getElementById('plMore'),
+        plSummary: document.getElementById('plSummary'),
+        plDownload: document.getElementById('plDownload'),
+        plDownloadLabel: document.getElementById('plDownloadLabel'),
         jobsList: document.getElementById('jobsList'),
         clearBtn: document.getElementById('clearBtn'),
         retryFailedBtn: document.getElementById('retryFailedBtn'),
@@ -950,6 +989,9 @@ input.svc-input{outline:none}
     function onUrlChanged() {
         if (picker.url && els.url.value.trim() !== picker.url) {
             els.sharePicker.hidden = true;
+        }
+        if (typeof pl !== 'undefined' && pl.url && els.url.value.trim() !== pl.url) {
+            els.playlistPicker.hidden = true;
         }
         const site = siteFromUrl(els.url.value.trim());
         if (!site) return;
@@ -1532,6 +1574,165 @@ input.svc-input{outline:none}
     }
     els.pickerDownload.addEventListener('click', downloadSelected);
 
+    // ----- Playlist picker (YouTube) -----
+    const pl = { url: '', entries: [], total: 0, truncated: false,
+                 selected: new Map(), query: '', renderLimit: 100,
+                 loading: false, error: '', submitting: false, seq: 0 };
+    function plFiltered() {
+        const q = pl.query.trim().toLowerCase();
+        return q ? pl.entries.filter(e => e.title.toLowerCase().includes(q)) : pl.entries;
+    }
+    async function openPlaylistPicker(url, forceReload = false) {
+        if (pl.url === url && pl.entries.length && !forceReload) {
+            els.playlistPicker.hidden = false;
+            renderPlaylist();
+            return;
+        }
+        pl.url = url;
+        pl.entries = []; pl.selected.clear(); pl.query = '';
+        els.plSearch.value = '';
+        pl.renderLimit = PICKER_RENDER_STEP;
+        pl.loading = true; pl.error = '';
+        els.playlistPicker.hidden = false;
+        renderPlaylist();
+        const seq = ++pl.seq;
+        try {
+            const body = { url };
+            if (wellCookies && wellCookies.text) body.cookies_text = wellCookies.text;
+            const r = await fetch(`${API_BASE}/playlist/list`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(data.error || 'Playlist listing failed');
+            if (seq !== pl.seq) return;
+            pl.entries = data.entries || [];
+            pl.total = data.total || pl.entries.length;
+            pl.truncated = !!data.truncated;
+            els.plTitle.textContent = (data.title || 'PLAYLIST').toUpperCase();
+        } catch (e) {
+            if (seq === pl.seq) pl.error = e.message;
+        } finally {
+            if (seq === pl.seq) { pl.loading = false; renderPlaylist(); }
+        }
+    }
+    function hidePlaylistPicker() { els.playlistPicker.hidden = true; }
+    function renderPlaylist() {
+        const filtered = plFiltered();
+        const shown = filtered.slice(0, pl.renderLimit);
+        els.plStatus.textContent = pl.loading ? 'LISTING PLAYLIST…'
+            : `${pl.total.toLocaleString()} VIDEO${pl.total === 1 ? '' : 'S'}` +
+              (pl.truncated ? ` · SHOWING FIRST ${pl.entries.length}` : '') +
+              (pl.query ? ` · ${filtered.length} MATCH` : '');
+        els.plSelectView.textContent = `Select view (${filtered.length})`;
+        els.plSelectView.disabled = pl.loading || !filtered.length;
+        els.plSelectNone.disabled = !filtered.some(e => pl.selected.has(e.id));
+        els.plClear.disabled = !pl.selected.size;
+        els.plMore.hidden = shown.length >= filtered.length;
+        els.plMore.textContent = `Show more (${filtered.length - shown.length} more)`;
+        const picked = [...pl.selected.values()];
+        const runtime = picked.reduce((sum, e) => sum + (e.duration || 0), 0);
+        const inDrive = picked.filter(e => e.in_drive).length;
+        els.plSummary.innerHTML = picked.length
+            ? `<b>${picked.length} VIDEO${picked.length === 1 ? '' : 'S'} SELECTED</b> · ${fmtDuration(runtime)} RUNTIME` +
+              (inDrive && !els.forceRedownload.checked ? `<br>${inDrive} ALREADY IN DRIVE — WILL SKIP` : '') +
+              (inDrive && els.forceRedownload.checked ? `<br>${inDrive} ALREADY IN DRIVE — FORCE ON` : '')
+            : 'NOTHING SELECTED — CHECK A VIDEO';
+        els.plDownload.disabled = !picked.length || pl.submitting;
+        els.plDownloadLabel.textContent = pl.submitting ? 'QUEUING…'
+            : `DOWNLOAD SELECTED${picked.length ? ` (${picked.length})` : ''}`;
+        if (pl.loading) {
+            els.plList.innerHTML = '<div class="picker-empty">Listing playlist…</div>';
+            return;
+        }
+        if (pl.error) {
+            els.plList.innerHTML = `<div class="picker-empty">✗ ${escapeHtml(pl.error)}</div>`;
+            return;
+        }
+        if (!filtered.length) {
+            els.plList.innerHTML = '<div class="picker-empty">No videos match</div>';
+            return;
+        }
+        els.plList.innerHTML = shown.map((entry, i) => {
+            const selected = pl.selected.has(entry.id);
+            const thumb = entry.thumbnail;
+            return `<div class="prow${selected ? ' selected' : ''}">
+              <label class="pcheck"><input type="checkbox" data-pl-check data-id="${escapeHtml(entry.id)}" ${selected ? 'checked' : ''} aria-label="Select ${escapeHtml(entry.title)}"><span class="box">✓</span></label>
+              <span class="pthumb${thumb ? ' has-img' : ''}" data-glyph="▶" aria-hidden="true">${thumb ? `<img src="${escapeHtml(thumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.remove('has-img');this.remove()">` : ''}</span>
+              <button class="pmain" type="button" data-pl-toggle="${escapeHtml(entry.id)}" aria-label="Toggle ${escapeHtml(entry.title)}">
+                <span class="pname"><span class="ptag file">${String(i + 1).padStart(2, '0')}</span>${entry.in_drive ? '<span class="ptag drive">IN DRIVE</span>' : ''}${escapeHtml(entry.title)}</span>
+                <span class="pmeta">${entry.duration ? fmtDuration(entry.duration) : 'duration unknown'}${entry.in_drive ? ' · already in Drive — skips unless Force' : ''}</span>
+              </button>
+            </div>`;
+        }).join('');
+    }
+    function plToggle(entry) {
+        if (pl.selected.has(entry.id)) pl.selected.delete(entry.id);
+        else pl.selected.set(entry.id, entry);
+        renderPlaylist();
+    }
+    els.plClose.addEventListener('click', hidePlaylistPicker);
+    els.plRefresh.addEventListener('click', () => openPlaylistPicker(pl.url, true));
+    els.plSearch.addEventListener('input', () => {
+        pl.query = els.plSearch.value;
+        pl.renderLimit = PICKER_RENDER_STEP;
+        renderPlaylist();
+    });
+    els.plMore.addEventListener('click', () => { pl.renderLimit += PICKER_RENDER_STEP; renderPlaylist(); });
+    els.plSelectView.addEventListener('click', () => {
+        plFiltered().forEach(e => pl.selected.set(e.id, e));
+        renderPlaylist();
+    });
+    els.plSelectNone.addEventListener('click', () => {
+        plFiltered().forEach(e => pl.selected.delete(e.id));
+        renderPlaylist();
+    });
+    els.plClear.addEventListener('click', () => { pl.selected.clear(); renderPlaylist(); });
+    els.plList.addEventListener('change', (e) => {
+        const cb = e.target.closest('[data-pl-check]');
+        if (!cb) return;
+        const entry = pl.entries.find(x => x.id === cb.dataset.id);
+        if (entry) plToggle(entry);
+    });
+    els.plList.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-pl-toggle]');
+        if (!btn) return;
+        const entry = pl.entries.find(x => x.id === btn.dataset.plToggle);
+        if (entry) plToggle(entry);
+    });
+    els.plDownload.addEventListener('click', async () => {
+        if (!pl.selected.size || pl.submitting) return;
+        if (els.url.value.trim() !== pl.url) {
+            showToast('URL changed — Detect again to pick from this link', 'err');
+            return;
+        }
+        const selection = { entries: [...pl.selected.values()]
+            .map(e => ({ id: e.id, title: e.title })) };
+        const formData = new FormData();
+        formData.append('url', pl.url);
+        formData.append('format', els.format.value);
+        formData.append('selection', JSON.stringify(selection));
+        if (els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
+        formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
+        formData.append('force', els.forceRedownload.checked ? 'true' : 'false');
+        appendCookies(formData);
+        pl.submitting = true;
+        renderPlaylist();
+        try {
+            const r = await fetch(`${API_BASE}/download`, { method: 'POST', body: formData });
+            if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || 'Download request failed'); }
+            const data = await r.json();
+            showToast(`Queued selected • ${data.job_id.slice(0,8)}`, 'ok');
+            pl.selected.clear();
+            switchTab('queue');
+        } catch (error) {
+            showToast(`Error: ${error.message}`, 'err');
+        } finally {
+            pl.submitting = false;
+            renderPlaylist();
+        }
+    });
+
     // ----- Batch label -----
     function updateBatchLabel() {
         const raw = els.batchUrls.value.trim();
@@ -1607,6 +1808,9 @@ input.svc-input{outline:none}
         }
     }
 
+    function isYouTubePlaylist(url) {
+        return /(youtube\.com|youtu\.be)/.test(url) && /[?&]list=/.test(url);
+    }
     async function detectExtractor() {
         const url = els.url.value.trim();
         if (!url) { showToast('Paste a URL first'); els.url.focus(); return; }
@@ -1626,10 +1830,13 @@ input.svc-input{outline:none}
             els.detectorResult.title = data.description || '';
             if (data.default_format) { els.format.value = data.default_format; refreshFormatUI(); }
             if (data.extractor) { lastDetectedSite = String(data.extractor).toLowerCase(); autoMatchProfile(lastDetectedSite); }
-            if (data.extractor === 'cinestreamxzsh') openSharePicker(url);
-            else hideSharePicker();
+            if (data.extractor === 'cinestreamxzsh') { hidePlaylistPicker(); openSharePicker(url); }
+            else if (isYouTubePlaylist(url)) { hideSharePicker(); openPlaylistPicker(url); }
+            else { hideSharePicker(); hidePlaylistPicker(); }
         } catch (error) {
             hideSharePicker();
+            if (isYouTubePlaylist(url)) openPlaylistPicker(url);
+            else hidePlaylistPicker();
             setDetector(`✗ ${error.message}`, 'error');
         }
     }
