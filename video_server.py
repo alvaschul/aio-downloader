@@ -82,6 +82,15 @@ except Exception as e:
     GDRIVE_AVAILABLE = False
     logger.warning(f"gdrive_upload not available: {e}")
 
+# Catalog filename index for cinestreamxzsh shares
+try:
+    import share_index as _share_index
+    SHARE_INDEX_AVAILABLE = True
+except Exception as e:
+    _share_index = None
+    SHARE_INDEX_AVAILABLE = False
+    logger.warning(f"share_index not available: {e}")
+
 # Already-downloaded memory (skip files already in Drive)
 try:
     import download_ledger as _ledger
@@ -1629,6 +1638,76 @@ if FLASK_AVAILABLE:
         except Exception as e:
             logger.error(f"Error listing share: {e}")
             return jsonify({"error": str(e)}), 502
+
+    _index_threads = {}
+
+    def _share_link_id(url):
+        extractor = ExtractorRegistry.find_extractor(url) if EXTRACTORS_AVAILABLE else None
+        if not extractor or extractor.info.name != "cinestreamxzsh":
+            return None, None
+        from extractors.sites.cinestreamxzsh import parse_link
+        return extractor, parse_link(url)["link_id"]
+
+    @app.route("/api/share/index", methods=["GET", "POST"])
+    def api_share_index():
+        """Catalog index status (GET) / start-or-resume build (POST)."""
+        if not SHARE_INDEX_AVAILABLE:
+            return jsonify({"error": "share index not available"}), 500
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") or request.form.get("url")             or request.args.get("url")
+        if not url:
+            return jsonify({"error": "missing url"}), 400
+        extractor, link_id = _share_link_id(url)
+        if not link_id:
+            return jsonify({
+                "error": "catalog index is only supported for "
+                         "cinestreamxzsh share links"}), 400
+        if request.method == "GET":
+            return jsonify(_share_index.status(link_id))
+        refresh = bool(data.get("refresh"))
+        thread = _index_threads.get(link_id)
+        if thread is not None and thread.is_alive() and not refresh:
+            return jsonify(_share_index.status(link_id))
+        share_url = f"https://www.cinestreamxzsh.com/?linkid={link_id}"
+
+        def _list(dir_id):
+            return extractor.list_picker(share_url, dir_id=dir_id)["entries"]
+
+        def _build():
+            _share_index.build(link_id, _list, refresh=refresh)
+
+        thread = threading.Thread(target=_build, daemon=True,
+                                  name=f"aio-index-{link_id}")
+        _index_threads[link_id] = thread
+        thread.start()
+        return jsonify(_share_index.status(link_id))
+
+    @app.route("/api/share/search", methods=["GET", "POST"])
+    def api_share_search():
+        """Search filenames across the whole indexed share."""
+        if not SHARE_INDEX_AVAILABLE:
+            return jsonify({"error": "share index not available"}), 500
+        data = request.get_json(silent=True) or {}
+        url = data.get("url") or request.form.get("url")             or request.args.get("url")
+        query = data.get("q") or request.form.get("q")             or request.args.get("q") or ""
+        if not url:
+            return jsonify({"error": "missing url"}), 400
+        _extractor, link_id = _share_link_id(url)
+        if not link_id:
+            return jsonify({
+                "error": "catalog search is only supported for "
+                         "cinestreamxzsh share links"}), 400
+        result = _share_index.search(link_id, query)
+        if LEDGER_AVAILABLE and result["entries"]:
+            rows = _ledger.lookup_many([
+                {"source_key": f"cinestreamxzsh:{link_id}:{e['id']}",
+                 "name": e["name"], "size": e["size"]}
+                for e in result["entries"]])
+            for entry, row in zip(result["entries"], rows):
+                entry["in_drive"] = row is not None
+        result["index"] = _share_index.status(link_id)
+        result["link_id"] = link_id
+        return jsonify(result)
 
     @app.route("/api/detect", methods=["POST"])
     def api_detect():

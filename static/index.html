@@ -460,6 +460,11 @@ input.svc-input{outline:none}
         <div class="picker-search">
           <input id="pickerSearch" type="search" placeholder="SEARCH FOLDER / FILE NAME" autocomplete="off" aria-label="Search this folder">
         </div>
+        <div class="picker-nav" style="margin-top:8px">
+          <button class="key small" type="button" id="pickerSearchAll" title="Search filenames across every folder (uses the catalog index)">⌕ Search all folders</button>
+          <div id="pickerIndexStatus" class="picker-crumb" style="font-size:10px">INDEX: —</div>
+          <button class="key small" type="button" id="pickerIndexBtn" title="Build or refresh the catalog filename index">Build index</button>
+        </div>
         <div class="picker-tools">
           <button class="key small" type="button" id="pickerSelectView">Select view</button>
           <button class="key small" type="button" id="pickerSelectNone">Select none</button>
@@ -725,6 +730,9 @@ input.svc-input{outline:none}
         pickerDownload: document.getElementById('pickerDownload'),
         pickerDownloadLabel: document.getElementById('pickerDownloadLabel'),
         pickerForce: document.getElementById('pickerForce'),
+        pickerSearchAll: document.getElementById('pickerSearchAll'),
+        pickerIndexStatus: document.getElementById('pickerIndexStatus'),
+        pickerIndexBtn: document.getElementById('pickerIndexBtn'),
         forceRedownload: document.getElementById('forceRedownload'),
         forceSwitch: document.getElementById('forceSwitch'),
         jobsList: document.getElementById('jobsList'),
@@ -1030,6 +1038,8 @@ input.svc-input{outline:none}
         dirs: new Map(), files: new Map(),
         query: '', renderLimit: 100, seq: 0,
         loading: false, error: '', submitting: false,
+        mode: 'folder', searchResults: [], searchTotal: 0, searchQuery: '',
+        index: null, indexTimer: null,
     };
     const PICKER_RENDER_STEP = 100;
     const PICKER_STATS_FETCH_MAX = 20;
@@ -1044,6 +1054,7 @@ input.svc-input{outline:none}
         return picker.stack.find(item => picker.dirs.has(item.id)) || null;
     }
     function pickerFiltered() {
+        if (picker.mode === 'search') return picker.searchResults;
         if (!picker.listing) return [];
         const q = picker.query.trim().toLowerCase();
         if (!q) return picker.listing.entries;
@@ -1125,8 +1136,11 @@ input.svc-input{outline:none}
         els.pickerSearch.value = '';
         picker.renderLimit = PICKER_RENDER_STEP;
         picker.error = '';
+        picker.mode = 'folder';
+        picker.searchResults = [];
         els.sharePicker.hidden = false;
         showPickerDir(null, null);
+        refreshIndexStatus();
     }
     function hideSharePicker() { els.sharePicker.hidden = true; }
     function resetSharePicker() {
@@ -1141,6 +1155,9 @@ input.svc-input{outline:none}
         picker.files.clear();
         picker.loading = false;
         picker.error = '';
+        picker.mode = 'folder';
+        picker.searchResults = [];
+        if (picker.indexTimer) { clearInterval(picker.indexTimer); picker.indexTimer = null; }
         els.sharePicker.hidden = true;
     }
 
@@ -1174,7 +1191,9 @@ input.svc-input{outline:none}
     function selectPickerFile(entry) {
         picker.files.set(entry.id, {
             id: entry.id, name: entry.name, size: entry.size || 0,
-            parent_dir_id: pickerCurrentDir(), folder: pickerCurrentName(), in_drive: !!entry.in_drive,
+            parent_dir_id: entry.parent_dir_id != null ? entry.parent_dir_id : pickerCurrentDir(),
+            folder: entry.folder != null ? entry.folder : pickerCurrentName(),
+            in_drive: !!entry.in_drive,
             path: picker.stack.map(x => x.id),
         });
     }
@@ -1205,17 +1224,107 @@ input.svc-input{outline:none}
         return line;
     }
 
+    function renderIndexStatus() {
+        const ix = picker.index;
+        if (!ix) { els.pickerIndexStatus.textContent = 'INDEX: —'; return; }
+        if (ix.state === 'none') {
+            els.pickerIndexStatus.textContent = 'INDEX: NOT BUILT';
+            els.pickerIndexBtn.textContent = 'Build index';
+            els.pickerIndexBtn.disabled = false;
+        } else if (ix.state === 'building') {
+            els.pickerIndexStatus.textContent =
+                `INDEXING ${ix.folders_done.toLocaleString()}/${ix.folders_total.toLocaleString()} FOLDERS · ${ix.files.toLocaleString()} FILES`;
+            els.pickerIndexBtn.textContent = 'Indexing…';
+            els.pickerIndexBtn.disabled = true;
+        } else if (ix.state === 'ready') {
+            els.pickerIndexStatus.textContent =
+                `INDEX READY · ${ix.files.toLocaleString()} FILES / ${ix.folders_total.toLocaleString()} FOLDERS`;
+            els.pickerIndexBtn.textContent = 'Refresh index';
+            els.pickerIndexBtn.disabled = false;
+        } else {
+            els.pickerIndexStatus.textContent =
+                `INDEX ERROR AT ${ix.folders_done}/${ix.folders_total} — TAP TO RESUME`;
+            els.pickerIndexBtn.textContent = 'Resume index';
+            els.pickerIndexBtn.disabled = false;
+        }
+    }
+    async function refreshIndexStatus() {
+        if (!picker.url) return;
+        try {
+            const r = await fetch(`${API_BASE}/share/index?url=${encodeURIComponent(picker.url)}`);
+            if (!r.ok) return;
+            picker.index = await r.json();
+            renderIndexStatus();
+            if (picker.index.state === 'building' && !picker.indexTimer) {
+                picker.indexTimer = setInterval(refreshIndexStatus, 3000);
+            } else if (picker.index.state !== 'building' && picker.indexTimer) {
+                clearInterval(picker.indexTimer); picker.indexTimer = null;
+            }
+        } catch {}
+    }
+    els.pickerIndexBtn.addEventListener('click', async () => {
+        if (!picker.url) return;
+        const refresh = picker.index && picker.index.state === 'ready';
+        if (refresh && !confirm('Rebuild the catalog index from scratch?')) return;
+        els.pickerIndexBtn.disabled = true;
+        try {
+            const r = await fetch(`${API_BASE}/share/index`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: picker.url, refresh }),
+            });
+            if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || 'index failed'); }
+            picker.index = await r.json();
+            renderIndexStatus();
+            showToast('Indexing catalog in background — keep browsing', 'ok');
+            if (!picker.indexTimer) picker.indexTimer = setInterval(refreshIndexStatus, 3000);
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); renderIndexStatus(); }
+    });
+    els.pickerSearchAll.addEventListener('click', async () => {
+        const q = els.pickerSearch.value.trim();
+        if (!q) { showToast('Type a filename first'); els.pickerSearch.focus(); return; }
+        if (!picker.index || picker.index.state === 'none') {
+            showToast('Build the index first — one tap, runs in background', 'err');
+            return;
+        }
+        els.pickerSearchAll.disabled = true;
+        try {
+            const r = await fetch(`${API_BASE}/share/search?url=${encodeURIComponent(picker.url)}&q=${encodeURIComponent(q)}`);
+            if (!r.ok) { const d = await r.json().catch(()=>({})); throw new Error(d.error || 'search failed'); }
+            const data = await r.json();
+            picker.mode = 'search';
+            picker.searchQuery = q;
+            picker.searchResults = data.entries || [];
+            picker.searchTotal = data.total || 0;
+            picker.index = data.index || picker.index;
+            picker.renderLimit = PICKER_RENDER_STEP;
+            renderIndexStatus();
+            renderPicker();
+        } catch (e) { showToast(`Error: ${e.message}`, 'err'); }
+        finally { els.pickerSearchAll.disabled = false; }
+    });
+
     function renderPicker() {
         if (els.sharePicker.hidden && !picker.url) return;
         const ancestor = pickerAncestorSelected();
-        els.pickerCrumb.textContent = picker.stack.length
-            ? picker.stack.map(x => x.name).join(' / ')
-            : 'SHARE ROOT';
-        els.pickerBack.disabled = !picker.stack.length || picker.loading;
+        els.pickerCrumb.textContent = picker.mode === 'search'
+            ? `SEARCH ALL: “${picker.searchQuery}”`
+            : picker.stack.length
+                ? picker.stack.map(x => x.name).join(' / ')
+                : 'SHARE ROOT';
+        els.pickerBack.disabled = picker.mode === 'search' ? false
+            : !picker.stack.length || picker.loading;
         els.pickerRefresh.disabled = picker.loading || !picker.listing;
         const filtered = pickerFiltered();
         const shown = filtered.slice(0, picker.renderLimit);
-        if (picker.listing) {
+        if (picker.mode === 'search') {
+            els.pickerStatus.textContent =
+                `${picker.searchTotal.toLocaleString()} MATCH${picker.searchTotal === 1 ? '' : 'ES'} ACROSS ALL FOLDERS` +
+                (picker.searchResults.length < picker.searchTotal
+                    ? ` · SHOWING FIRST ${picker.searchResults.length}` : '') +
+                (picker.index && picker.index.state !== 'ready'
+                    ? ' · INDEX STILL BUILDING — RESULTS PARTIAL' : '') +
+                ' · BACK RETURNS TO FOLDERS';
+        } else if (picker.listing) {
             const folders = picker.listing.direct_folder_count;
             const files = picker.listing.direct_file_count;
             els.pickerStatus.textContent =
@@ -1249,7 +1358,7 @@ input.svc-input{outline:none}
         }
         if (!picker.listing) { els.pickerList.innerHTML = ''; return; }
         if (!filtered.length) {
-            els.pickerList.innerHTML = `<div class="picker-empty">${picker.query ? 'No matches in this folder' : 'This folder is empty'}</div>`;
+            els.pickerList.innerHTML = `<div class="picker-empty">${picker.mode === 'search' ? 'No matches in the whole catalog' : picker.query ? 'No matches in this folder' : 'This folder is empty'}</div>`;
             return;
         }
         els.pickerList.innerHTML = shown.map(entry => {
@@ -1268,7 +1377,7 @@ input.svc-input{outline:none}
                     (st.subfolders ? ` + ${st.subfolders} subfolder${st.subfolders === 1 ? '' : 's'}` : '') +
                     ' · tap name to open';
             } else {
-                meta = `${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}` +
+                meta = `${picker.mode === 'search' && entry.folder ? 'Folder ' + entry.folder + ' · ' : ''}${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}` +
                     (entry.duration ? ` · ${fmtDuration(entry.duration)}` : '') +
                     (entry.in_drive ? ' · already in Drive — skips unless Force' : '');
             }
@@ -1292,6 +1401,12 @@ input.svc-input{outline:none}
 
     els.pickerClose.addEventListener('click', hideSharePicker);
     els.pickerBack.addEventListener('click', () => {
+        if (picker.mode === 'search') {
+            picker.mode = 'folder';
+            picker.renderLimit = PICKER_RENDER_STEP;
+            renderPicker();
+            return;
+        }
         if (!picker.stack.length) return;
         const nextStack = picker.stack.slice(0, -1);
         showPickerDir(nextStack.length ? nextStack[nextStack.length - 1].id : '', nextStack);
@@ -1343,7 +1458,7 @@ input.svc-input{outline:none}
     els.pickerList.addEventListener('change', (e) => {
         const cb = e.target.closest('[data-picker-check]');
         if (!cb || !picker.listing) return;
-        const entry = picker.listing.entries.find(x => x.id === cb.dataset.id);
+        const entry = pickerFiltered().find(x => x.id === cb.dataset.id) || (picker.listing && picker.listing.entries.find(x => x.id === cb.dataset.id));
         if (!entry) return;
         if (entry.type === 'dir') {
             if (cb.checked) selectPickerDir(entry);
@@ -1367,8 +1482,8 @@ input.svc-input{outline:none}
             return;
         }
         const fileBtn = e.target.closest('[data-picker-file]');
-        if (fileBtn && picker.listing && !pickerAncestorSelected()) {
-            const entry = picker.listing.entries.find(x => x.id === fileBtn.dataset.pickerFile);
+        if (fileBtn && !pickerAncestorSelected()) {
+            const entry = pickerFiltered().find(x => x.id === fileBtn.dataset.pickerFile);
             if (!entry) return;
             if (picker.files.has(entry.id)) picker.files.delete(entry.id);
             else selectPickerFile(entry);
