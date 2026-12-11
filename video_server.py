@@ -1398,17 +1398,32 @@ if FLASK_AVAILABLE:
             resp.headers["Cache-Control"] = "no-cache"
         return resp
 
+    def _pwa_icon(filename):
+        # Icons are base64-embedded in pwa_icons.py (the repo push
+        # path is UTF-8-only); a real file in static/ wins if present.
+        for base in (STATIC_DIR, Path(__file__).resolve().parent / "static"):
+            if (base / filename).is_file():
+                return send_from_directory(str(base), filename,
+                                           mimetype="image/png")
+        try:
+            from flask import Response
+            import pwa_icons
+            return Response(pwa_icons.icon_bytes(filename),
+                            mimetype="image/png")
+        except Exception:
+            return jsonify({"error": "not found"}), 404
+
     @app.route("/icon-192.png")
     def pwa_icon_192():
-        return _pwa_asset("icon-192.png", "image/png")
+        return _pwa_icon("icon-192.png")
 
     @app.route("/icon-512.png")
     def pwa_icon_512():
-        return _pwa_asset("icon-512.png", "image/png")
+        return _pwa_icon("icon-512.png")
 
     @app.route("/apple-touch-icon.png")
     def pwa_apple_icon():
-        return _pwa_asset("apple-touch-icon.png", "image/png")
+        return _pwa_icon("apple-touch-icon.png")
 
     @app.route("/api/download", methods=["POST"])
     def api_download():
