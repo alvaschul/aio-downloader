@@ -1518,6 +1518,39 @@ if FLASK_AVAILABLE:
             ensure_workers()  # growing the pool takes effect immediately
         return jsonify(drive_settings_view())
 
+    @app.route("/api/drive/folders", methods=["GET"])
+    def api_drive_folders():
+        """Folders in the active Drive account, for the folder picker."""
+        if not GDRIVE_AVAILABLE:
+            return jsonify({"available": False, "folders": [],
+                            "default": ""})
+        default = ""
+        if DRIVE_SETTINGS_AVAILABLE:
+            default = _drive_settings.load_settings().get("drive_folder", "")
+        try:
+            folders = _gdrive_mod.list_folders()
+        except Exception as e:
+            return jsonify({"available": False, "folders": [],
+                            "default": default, "error": str(e)[:200]})
+        return jsonify({"available": True, "folders": folders,
+                        "default": default})
+
+    @app.route("/api/drive/folders", methods=["POST"])
+    def api_drive_folders_create():
+        if not GDRIVE_AVAILABLE:
+            return jsonify({"error": "Drive upload not available"}), 500
+        data = request.get_json(silent=True) or {}
+        name = (data.get("name") or request.form.get("name") or "").strip()
+        if not name:
+            return jsonify({"error": "missing folder name"}), 400
+        try:
+            folder = _gdrive_mod.create_folder(name)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
+        except Exception as e:
+            return jsonify({"error": str(e)[:200]}), 502
+        return jsonify({"folder": folder})
+
     @app.route("/api/jobs", methods=["GET"])
     def api_jobs():
         with JOBS_LOCK:

@@ -549,9 +549,14 @@ input.svc-input{outline:none}
           <div class="hint">Playlists: at most this many items. A failing item won't stop the rest; downloaded items are skipped on re-runs.</div>
         </div>
         <div class="field">
-          <label class="lbl" for="driveFolderOverride"><b>Drive folder</b> — override</label>
-          <input type="text" id="driveFolderOverride" class="miniwell" placeholder="default — from service panel" autocomplete="off">
-          <div class="hint">Where this download uploads. Empty = the default set in the service panel below.</div>
+          <label class="lbl" for="driveFolderOverride"><b>Drive folder</b> — destination</label>
+          <div style="display:flex;gap:7px">
+            <select id="driveFolderOverride" class="miniwell" style="flex:1;min-width:0;cursor:pointer" aria-label="Drive destination folder">
+              <option value="">Default — from service panel</option>
+            </select>
+            <button class="key small" type="button" id="newDriveFolderBtn" title="Create a new Drive folder" style="min-height:44px">+ New</button>
+          </div>
+          <div class="hint" id="driveFolderHint">Where this download uploads. Your pick is remembered as the new default.</div>
         </div>
       </div>
 
@@ -712,6 +717,8 @@ input.svc-input{outline:none}
         formatRaw: document.getElementById('formatRaw'),
         playlistCap: document.getElementById('playlistCap'),
         driveFolderOverride: document.getElementById('driveFolderOverride'),
+        newDriveFolderBtn: document.getElementById('newDriveFolderBtn'),
+        driveFolderHint: document.getElementById('driveFolderHint'),
         driveAccountSelect: document.getElementById('driveAccountSelect'),
         driveFolderInput: document.getElementById('driveFolderInput'),
         maxParallelSelect: document.getElementById('maxParallelSelect'),
@@ -2205,6 +2212,80 @@ input.svc-input{outline:none}
     ['dragleave','drop'].forEach(ev => els.url.addEventListener(ev, (e) => { e.preventDefault(); els.url.classList.remove('drop-hint'); }));
     els.url.addEventListener('drop', (e) => { const t = e.dataTransfer.getData('text'); if (t) feedLinks(t); });
 
+    // ----- Drive folder picker -----
+    let driveFoldersLoaded = false;
+    async function loadDriveFolders(selectName) {
+        try {
+            const r = await fetch(`${API_BASE}/drive/folders`);
+            const data = await r.json();
+            const sel = els.driveFolderOverride;
+            const current = selectName != null ? selectName : sel.value;
+            sel.innerHTML = '';
+            const def = document.createElement('option');
+            def.value = '';
+            def.textContent = data.default
+                ? `Default — ${data.default}` : 'Default — from service panel';
+            sel.appendChild(def);
+            const names = new Set();
+            for (const folder of data.folders || []) {
+                if (names.has(folder.name)) continue;
+                names.add(folder.name);
+                const opt = document.createElement('option');
+                opt.value = folder.name;
+                opt.textContent = folder.name;
+                sel.appendChild(opt);
+            }
+            if (current && !names.has(current)) {
+                const opt = document.createElement('option');
+                opt.value = current;
+                opt.textContent = current;
+                sel.appendChild(opt);
+            }
+            sel.value = current || '';
+            driveFoldersLoaded = true;
+            if (!data.available) {
+                els.driveFolderHint.textContent =
+                    'Drive folder list unavailable — downloads use the service-panel default.';
+            }
+        } catch {
+            els.driveFolderHint.textContent =
+                'Drive folder list unavailable — downloads use the service-panel default.';
+        }
+    }
+    els.driveFolderOverride.addEventListener('change', async () => {
+        const name = els.driveFolderOverride.value;
+        if (!name) { showToast('Drive folder: service-panel default'); return; }
+        // Remember the pick as the new default for next time.
+        try {
+            await fetch(`${API_BASE}/settings`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ drive_folder: name }),
+            });
+            if (els.driveFolderInput) els.driveFolderInput.value = name;
+            showToast(`Drive folder: ${name} (saved as default)`, 'ok');
+        } catch {}
+    });
+    els.newDriveFolderBtn.addEventListener('click', async () => {
+        const name = (prompt('New Drive folder name') || '').trim();
+        if (!name) return;
+        els.newDriveFolderBtn.disabled = true;
+        try {
+            const r = await fetch(`${API_BASE}/drive/folders`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name }),
+            });
+            const data = await r.json().catch(() => ({}));
+            if (!r.ok) throw new Error(data.error || 'create failed');
+            await loadDriveFolders(data.folder.name);
+            els.driveFolderOverride.dispatchEvent(new Event('change'));
+            showToast(`Folder ready • ${data.folder.name}`, 'ok');
+        } catch (e) {
+            showToast(`Error: ${e.message}`, 'err');
+        } finally {
+            els.newDriveFolderBtn.disabled = false;
+        }
+    });
+
     // ----- Settings (Drive, parallel downloads, site rules) -----
     function addRuleRow(host = '', value = '') {
         if (!els.siteRulesList) return;
@@ -2344,6 +2425,7 @@ input.svc-input{outline:none}
     loadExtractors();
     loadJobs();
     loadSettings();
+    loadDriveFolders();
     intakeSharedLink();
     refreshNotifyUI();
     setInterval(loadJobs, 2000);

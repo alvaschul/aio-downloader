@@ -212,6 +212,36 @@ def effective_destination(folder=None, account=None):
     }
 
 
+def list_folders(account=None):
+    """All (non-trashed) folders in the active account: [{id, name}]."""
+    service = get_service(account=account)
+    folders = []
+    page_token = None
+    while True:
+        resp = service.files().list(
+            q="mimeType = 'application/vnd.google-apps.folder' "
+              "and trashed = false",
+            fields="nextPageToken, files(id,name)",
+            orderBy="name", pageSize=200, pageToken=page_token,
+        ).execute()
+        folders.extend(
+            {"id": f["id"], "name": f.get("name") or ""}
+            for f in resp.get("files") or [])
+        page_token = resp.get("nextPageToken")
+        if not page_token:
+            return folders
+
+
+def create_folder(name, account=None):
+    """Create a folder by name (or return the existing one)."""
+    name = (name or "").strip()
+    if not name or len(name) > 256 or any(ord(c) < 32 for c in name):
+        raise ValueError("invalid folder name")
+    service = get_service(account=account)
+    folder_id = _find_or_create_folder(service, name)
+    return {"id": folder_id, "name": name}
+
+
 def upload_file(service, path, folder_id=None):
     name = os.path.basename(path)
     size = os.path.getsize(path)
