@@ -461,10 +461,10 @@ input.svc-input{outline:none}
           <input id="pickerSearch" type="search" placeholder="SEARCH FOLDER / FILE NAME" autocomplete="off" aria-label="Search this folder">
         </div>
         <div class="picker-nav" style="margin-top:8px">
-          <button class="key small" type="button" id="pickerSearchAll" title="Search filenames across every folder (uses the catalog index)">⌕ Search all folders</button>
-          <div id="pickerIndexStatus" class="picker-crumb" style="font-size:10px">INDEX: —</div>
-          <button class="key small" type="button" id="pickerIndexBtn" title="Build or refresh the catalog filename index">Build index</button>
+          <button class="key small" type="button" id="pickerSearchAll" style="flex:1" title="Search filenames across every folder (uses the catalog index)">⌕ Search all folders</button>
+          <button class="key small" type="button" id="pickerIndexBtn" style="flex:1" title="Build or refresh the catalog filename index">Build index</button>
         </div>
+        <div id="pickerIndexStatus" class="picker-status">INDEX: —</div>
         <div class="picker-tools">
           <button class="key small" type="button" id="pickerSelectView">Select view</button>
           <button class="key small" type="button" id="pickerSelectNone">Select none</button>
