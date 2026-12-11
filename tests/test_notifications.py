@@ -65,6 +65,23 @@ class WebhookTests(unittest.TestCase):
             video_server._check_job_notifications(prev)
             self.assertEqual(len(sent), 1)
 
+    def test_watcher_fires_for_instant_job_first_seen_done(self):
+        drive_settings.save_settings(
+            {"notify_webhook": "https://example.com/hook"})
+        with video_server.JOBS_LOCK:
+            video_server.JOBS["fast"] = {
+                "id": "fast", "status": "done", "url": "https://x/v",
+                "created_at": "2999-01-01 00:00:00"}
+            video_server.JOBS["old"] = {
+                "id": "old", "status": "done", "url": "https://x/old",
+                "created_at": "2000-01-01 00:00:00"}
+        sent = []
+        with patch.object(video_server, "_post_webhook",
+                          lambda url, payload: sent.append(payload)):
+            video_server._check_job_notifications(
+                {}, since="2026-01-01 00:00:00")
+        self.assertEqual([p["job_id"] for p in sent], ["fast"])
+
     def test_watcher_silent_without_webhook(self):
         with video_server.JOBS_LOCK:
             video_server.JOBS["j1"] = {

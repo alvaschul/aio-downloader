@@ -1310,12 +1310,14 @@ def _post_webhook(webhook_url, payload):
         response.read()
 
 
-def _check_job_notifications(prev_statuses):
+def _check_job_notifications(prev_statuses, since=None):
     """Fire webhooks for jobs that just reached done/error.
 
     *prev_statuses* is the watcher's memory (jobid -> status); the
-    updated memory is returned. Jobs already terminal when first
-    seen never fire (no replay of history on startup).
+    updated memory is returned. Jobs already terminal when the
+    watcher started never fire (no replay of history), but a job
+    created after *since* that finishes between two polls — first
+    seen already terminal — still fires.
     """
     webhook_url = ""
     if DRIVE_SETTINGS_AVAILABLE:
@@ -1331,8 +1333,11 @@ def _check_job_notifications(prev_statuses):
         status = job.get("status")
         new_statuses[jobid] = status
         prev = prev_statuses.get(jobid)
-        if (webhook_url and prev is not None and prev != status
-                and status in ("done", "error")):
+        just_finished = prev is not None and prev != status
+        instant = (prev is None and since
+                   and (job.get("created_at") or "") >= since)
+        if webhook_url and status in ("done", "error") \
+                and (just_finished or instant):
             try:
                 _post_webhook(webhook_url, _webhook_payload(job))
             except Exception as e:
@@ -1341,12 +1346,13 @@ def _check_job_notifications(prev_statuses):
 
 
 def _webhook_watcher():
+    since = str(datetime.utcnow())
     with JOBS_LOCK:
         prev = {jid: job.get("status") for jid, job in JOBS.items()}
     while True:
         time.sleep(2)
         try:
-            prev = _check_job_notifications(prev)
+            prev = _check_job_notifications(prev, since=since)
         except Exception:
             pass
 
