@@ -632,6 +632,18 @@ input.svc-input{outline:none}
           <div class="hint">A matching rule sets the format — unless you picked one yourself for that download. Values: a preset (best, 1080p, 720p, 480p, audio) or a raw yt-dlp selector.</div>
         </div>
 
+        <div class="svc-field">
+          <label class="lbl" for="notifyWebhookInput"><b>Job-done webhook</b> — optional URL</label>
+          <input type="url" id="notifyWebhookInput" class="svc-input" style="margin-top:6px" placeholder="https://… (empty = off)" autocomplete="off">
+          <div class="hint">POSTs JSON when a job finishes or fails. Stored on this machine; leave empty to keep it off.</div>
+        </div>
+
+        <div class="svc-field">
+          <span class="lbl"><b>Browser notifications</b></span>
+          <button class="key small" type="button" id="notifyBtn" style="width:100%;margin-top:6px;min-height:44px">Enable notifications</button>
+          <div class="hint" id="notifyHint">Pings you when a download finishes — while this app is open or backgrounded. For a fully closed app, use the webhook.</div>
+        </div>
+
         <button class="savekey" type="button" id="saveSettingsBtn">Save settings</button>
         <div class="svc-note" id="driveSettingsInfo">▸ uploads go to: —</div>
         <div class="svc-note">▸ tokens live on this machine only — never in the repo, never uploaded</div>
@@ -676,6 +688,9 @@ input.svc-input{outline:none}
         addRuleBtn: document.getElementById('addRuleBtn'),
         saveSettingsBtn: document.getElementById('saveSettingsBtn'),
         driveSettingsInfo: document.getElementById('driveSettingsInfo'),
+        notifyWebhookInput: document.getElementById('notifyWebhookInput'),
+        notifyBtn: document.getElementById('notifyBtn'),
+        notifyHint: document.getElementById('notifyHint'),
         cookies: document.getElementById('cookies'),
         cookiesName: document.getElementById('cookiesName'),
         profileChips: document.getElementById('profileChips'),
@@ -1632,6 +1647,37 @@ input.svc-input{outline:none}
         document.getElementById('cError').textContent=e;
     }
 
+    // ----- Browser notifications on job finish -----
+    function refreshNotifyUI() {
+        if (!('Notification' in window)) {
+            els.notifyBtn.disabled = true;
+            els.notifyBtn.textContent = 'Notifications unsupported here';
+            return;
+        }
+        const perm = Notification.permission;
+        els.notifyBtn.disabled = perm !== 'default';
+        els.notifyBtn.textContent = perm === 'granted' ? '✓ Notifications on'
+            : perm === 'denied' ? 'Notifications blocked in browser' : 'Enable notifications';
+    }
+    els.notifyBtn.addEventListener('click', async () => {
+        try { await Notification.requestPermission(); } catch {}
+        refreshNotifyUI();
+    });
+    async function notifyJob(job) {
+        if (!('Notification' in window) || Notification.permission !== 'granted') return;
+        const title = job.status === 'done' ? '✓ AIO download finished' : '✗ AIO download failed';
+        const body = truncateUrl(job.url || '', 90) +
+            (job.skipped_count ? ` · ${job.skipped_count} skipped (already in Drive)` : '');
+        try {
+            const reg = navigator.serviceWorker && await navigator.serviceWorker.getRegistration();
+            if (reg && reg.active) {
+                reg.active.postMessage({ type: 'notify', title, body, tag: 'aio-' + job.id });
+                return;
+            }
+        } catch {}
+        try { new Notification(title, { body, icon: '/icon-192.png' }); } catch {}
+    }
+
     async function loadJobs() {
         try {
             const response = await fetch(`${API_BASE}/jobs`);
@@ -1643,9 +1689,9 @@ input.svc-input{outline:none}
             for (const job of jobsArray) {
                 const prev = lastStatuses[job.id];
                 if (prev && prev !== job.status && (job.status === 'done' || job.status === 'error' || job.status === 'cancelled')) {
-                    if (job.status === 'done') showToast('✓ Download finished', 'ok');
+                    if (job.status === 'done') { showToast('✓ Download finished', 'ok'); notifyJob(job); }
                     else if (job.status === 'cancelled') showToast('Cancelled');
-                    else showToast('✗ ' + truncateUrl(job.url || 'job', 40) + ' failed', 'err');
+                    else { showToast('✗ ' + truncateUrl(job.url || 'job', 40) + ' failed', 'err'); notifyJob(job); }
                 }
                 lastStatuses[job.id] = job.status;
             }
@@ -1842,6 +1888,7 @@ input.svc-input{outline:none}
             }
             els.driveAccountSelect.value = data.drive_account || '';
             els.driveFolderInput.value = data.drive_folder || '';
+            if (els.notifyWebhookInput) els.notifyWebhookInput.value = data.notify_webhook || '';
             if (els.maxParallelSelect) els.maxParallelSelect.value = String(data.effective_max_parallel || data.max_parallel || 2);
             refreshParallelUI();
             renderSiteRules(data.site_rules || {});
@@ -1870,6 +1917,7 @@ input.svc-input{outline:none}
                     drive_folder: els.driveFolderInput.value.trim(),
                     max_parallel: els.maxParallelSelect ? parseInt(els.maxParallelSelect.value, 10) : undefined,
                     site_rules: collectSiteRules(),
+                    notify_webhook: els.notifyWebhookInput ? els.notifyWebhookInput.value.trim() : '',
                 }),
             });
             const data = await response.json().catch(() => ({}));
@@ -1915,6 +1963,7 @@ input.svc-input{outline:none}
     loadJobs();
     loadSettings();
     intakeSharedLink();
+    refreshNotifyUI();
     setInterval(loadJobs, 2000);
 </script>
 </body>

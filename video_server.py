@@ -129,6 +129,7 @@ def drive_settings_view():
         "max_parallel": 2,
         "effective_max_parallel": 2,
         "site_rules": {},
+        "notify_webhook": "",
     }
     if not DRIVE_SETTINGS_AVAILABLE:
         return view
@@ -141,6 +142,7 @@ def drive_settings_view():
     view["max_parallel"] = settings.get("max_parallel", 2)
     view["effective_max_parallel"] = _drive_settings.effective_max_parallel(settings)
     view["site_rules"] = settings.get("site_rules", {})
+    view["notify_webhook"] = settings.get("notify_webhook", "")
     return view
 
 # Platform layer (Termux vs Linux paths) — falls back to the historical
@@ -1004,8 +1006,85 @@ def ensure_workers():
             thread.start()
 
 
+# --- Job-done webhook notifications -------------------------------------
+# A tiny watcher thread notices jobs reaching done/error and POSTs a
+# JSON payload to the configured webhook URL (settings
+# "notify_webhook", empty = off). Watching centrally covers every
+# completion path (extractor, yt-dlp, skip) without touching them.
+# Browser notifications are handled client-side from the same poll.
+
+def _webhook_payload(job):
+    gdrive = job.get("gdrive") or {}
+    return {
+        "event": "job_finished",
+        "job_id": job.get("id"),
+        "status": job.get("status"),
+        "url": job.get("url"),
+        "extractor": job.get("extractor"),
+        "message": job.get("message") or "",
+        "skipped_count": job.get("skipped_count") or 0,
+        "drive_link": gdrive.get("link") if isinstance(gdrive, dict) else None,
+        "finished_at": job.get("finished_at"),
+    }
+
+
+def _post_webhook(webhook_url, payload):
+    import urllib.request
+    request = urllib.request.Request(
+        webhook_url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json",
+                 "User-Agent": "AIO-Downloader webhook"},
+        method="POST")
+    with urllib.request.urlopen(request, timeout=5) as response:
+        response.read()
+
+
+def _check_job_notifications(prev_statuses):
+    """Fire webhooks for jobs that just reached done/error.
+
+    *prev_statuses* is the watcher's memory (jobid -> status); the
+    updated memory is returned. Jobs already terminal when first
+    seen never fire (no replay of history on startup).
+    """
+    webhook_url = ""
+    if DRIVE_SETTINGS_AVAILABLE:
+        try:
+            webhook_url = (_drive_settings.load_settings()
+                           .get("notify_webhook") or "").strip()
+        except Exception:
+            webhook_url = ""
+    with JOBS_LOCK:
+        snapshot = {jid: dict(job) for jid, job in JOBS.items()}
+    new_statuses = {}
+    for jobid, job in snapshot.items():
+        status = job.get("status")
+        new_statuses[jobid] = status
+        prev = prev_statuses.get(jobid)
+        if (webhook_url and prev is not None and prev != status
+                and status in ("done", "error")):
+            try:
+                _post_webhook(webhook_url, _webhook_payload(job))
+            except Exception as e:
+                logger.warning(f"Webhook notify failed for {jobid}: {e}")
+    return new_statuses
+
+
+def _webhook_watcher():
+    with JOBS_LOCK:
+        prev = {jid: job.get("status") for jid, job in JOBS.items()}
+    while True:
+        time.sleep(2)
+        try:
+            prev = _check_job_notifications(prev)
+        except Exception:
+            pass
+
+
 # Start the background worker pool
 ensure_workers()
+threading.Thread(target=_webhook_watcher, daemon=True,
+                 name="aio-webhook-watcher").start()
 load_jobs()
 if LEDGER_AVAILABLE:
     try:
@@ -1138,6 +1217,8 @@ if FLASK_AVAILABLE:
             updates["drive_folder"] = data.get("drive_folder", request.form.get("drive_folder", ""))
         if "max_parallel" in data or "max_parallel" in request.form:
             updates["max_parallel"] = data.get("max_parallel", request.form.get("max_parallel", ""))
+        if "notify_webhook" in data or "notify_webhook" in request.form:
+            updates["notify_webhook"] = data.get("notify_webhook", request.form.get("notify_webhook", ""))
         if "site_rules" in data or "site_rules" in request.form:
             raw_rules = data.get("site_rules")
             if raw_rules is None and "site_rules" in request.form:

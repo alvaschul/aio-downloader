@@ -54,6 +54,7 @@ DEFAULT_SETTINGS = {
     "drive_folder": "",
     "max_parallel": PARALLEL_DEFAULT,
     "site_rules": {},
+    "notify_webhook": "",
 }
 
 
@@ -182,13 +183,14 @@ def load_settings() -> dict:
         "drive_folder": "",
         "max_parallel": PARALLEL_DEFAULT,
         "site_rules": {},
+        "notify_webhook": "",
     }
     try:
         data = json.loads(settings_path().read_text())
     except Exception:
         return settings
     if isinstance(data, dict):
-        for key in ("drive_account", "drive_folder"):
+        for key in ("drive_account", "drive_folder", "notify_webhook"):
             if isinstance(data.get(key), str):
                 settings[key] = data[key]
         raw_parallel = data.get("max_parallel")
@@ -270,6 +272,14 @@ def save_settings(updates) -> dict:
         if len(folder) > 256 or any(ord(c) < 32 for c in folder):
             raise ValueError("invalid folder value")
         settings["drive_folder"] = folder
+    if "notify_webhook" in updates:
+        webhook = (updates["notify_webhook"] or "").strip()
+        if webhook and (len(webhook) > 512
+                        or not webhook.startswith(("http://", "https://"))
+                        or any(ord(c) < 32 for c in webhook)):
+            raise ValueError(
+                "notify_webhook must be an http(s) URL or empty")
+        settings["notify_webhook"] = webhook
     if "max_parallel" in updates:
         try:
             parallel = int(updates["max_parallel"])
