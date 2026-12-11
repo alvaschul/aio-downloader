@@ -716,7 +716,7 @@ def process_job(jobid):
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name != "generic":
                 fmt_selector, _fmt_extra = resolve_format(fmt)
-                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance)
+                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance, playlist_cap=playlist_cap)
                 with CANCEL_LOCK:
                     CANCEL_EVENTS.pop(jobid, None)
                     ACTIVE_PROCS.pop(jobid, None)

@@ -25,9 +25,16 @@ Both hosts are matched so a pasted apex link still routes here (the
 API calls do not depend on the page host at all).
 
 A share can hold several files (and folders).  This extractor
-downloads every FILE entry in the listing — folders are not
-recursed; pass a link with ``dir_id`` to target a folder's contents,
-or ``file_id`` to take a single file.
+downloads every FILE entry in the listing, recursing into folders
+depth-first (some shares — e.g. linkId 2125624156862181377 — have
+*only* folders at the root: 1,276 of them, files nested inside).
+``playlist_cap`` bounds how many files are taken and stops the
+folder walk as soon as the cap is met.  Without a cap, a recursed
+share that turns out to be catalog-sized (more than
+``_NO_CAP_MAX_FILES`` files or ``_NO_CAP_MAX_BYTES`` bytes) is
+refused with a truthful message instead of filling the disk; set a
+Playlist cap, or pass a link with ``dir_id`` to target one folder's
+contents, or ``file_id`` to take a single file.
 """
 
 import base64
@@ -61,6 +68,14 @@ _AES_IV = b"2Xk4dLo38c9Z2Q2a"
 _PAGE_SIZE = 50
 _CHUNK = 256 * 1024
 _FILE_TIMEOUT = 900
+_MAX_DEPTH = 10
+# No-cap safety guard for recursed shares: a root link can point at a
+# whole catalog (1,276 folders / likely hundreds of GB), which must
+# not be grabbed wholesale onto the server disk by accident.
+_NO_CAP_MAX_FILES = 200
+_NO_CAP_MAX_BYTES = 10 * 1024 ** 3
+# extract_info (Detect) only samples the share; never walk it all.
+_INFO_MAX_ENTRIES = 100
 
 
 # ---------------------------------------------------------------------------
@@ -252,10 +267,13 @@ def _api_post(path: str, payload: Dict[str, Any], timeout: int = 30) -> str:
         return response.read().decode("utf-8", "replace")
 
 
-def list_share_files(link_id: str, dir_id: str = "") -> Tuple[str, List[Dict[str, Any]]]:
-    """Return ``(owner_uid, files)`` for a share link (all pages)."""
-    uid = ""
-    files: List[Dict[str, Any]] = []
+def _iter_listing(link_id: str, dir_id: str, state: Dict[str, str]):
+    """Yield one directory's entries page by page.
+
+    ``state["uid"]`` is filled with the share owner's uid from the
+    first response.  Being a generator, callers can stop early (cap
+    reached) without paging through a thousand-folder root.
+    """
     page = 1
     while True:
         body = _api_post("/v1/h5_open_data", {
@@ -271,12 +289,80 @@ def list_share_files(link_id: str, dir_id: str = "") -> Tuple[str, List[Dict[str
             raise RuntimeError(
                 f"share listing failed: {data.get('msg') or data.get('code')}")
         user = data.get("user") or {}
-        uid = str(user.get("id") or uid)
+        if user.get("id"):
+            state["uid"] = str(user["id"])
         batch = data.get("files") or []
-        files.extend(batch)
+        yield from batch
         if len(batch) < _PAGE_SIZE:
-            return uid, files
+            return
         page += 1
+
+
+def list_share_files(link_id: str, dir_id: str = "") -> Tuple[str, List[Dict[str, Any]]]:
+    """Return ``(owner_uid, files)`` for one directory (all pages)."""
+    state = {"uid": ""}
+    files = list(_iter_listing(link_id, dir_id, state))
+    return state["uid"], files
+
+
+class ShareTooLargeError(RuntimeError):
+    """A recursed share exceeded the no-cap safety guard."""
+
+
+def collect_share_files(link_id: str, dir_id: str = "",
+                        cap: Optional[int] = None
+                        ) -> Tuple[str, List[Dict[str, Any]], bool]:
+    """Collect FILE entries, recursing into folders depth-first.
+
+    Returns ``(owner_uid, entries, truncated)``; each entry carries a
+    ``_folder`` annotation (the containing folder's display name, ""
+    at the root).  With ``cap`` the walk stops the moment the cap is
+    met (``truncated`` True).  Without a cap, a recursed share larger
+    than the safety guard raises :class:`ShareTooLargeError`.
+    """
+    state = {"uid": ""}
+    entries: List[Dict[str, Any]] = []
+    visited = {dir_id} if dir_id else set()
+    recursed = False
+    total_bytes = 0
+    stack = [(_iter_listing(link_id, dir_id, state), "", 0)]
+    while stack:
+        iterator, folder, depth = stack[-1]
+        try:
+            entry = next(iterator)
+        except StopIteration:
+            stack.pop()
+            continue
+        meta = entry.get("file_meta") or {}
+        if meta.get("type") == "FILE":
+            annotated = dict(entry)
+            annotated["_folder"] = folder
+            entries.append(annotated)
+            total_bytes += int(meta.get("size") or 0)
+            if cap and len(entries) >= cap:
+                return state["uid"], entries, True
+            if recursed and not cap and (
+                    len(entries) > _NO_CAP_MAX_FILES
+                    or total_bytes > _NO_CAP_MAX_BYTES):
+                raise ShareTooLargeError(
+                    "cinestreamxzsh share contains folders with "
+                    f"{len(entries)}+ files "
+                    f"({total_bytes / 1024 ** 3:.1f} GB and counting) — "
+                    "too large to grab whole; set a Playlist cap "
+                    "(items max), or paste a link to a specific "
+                    "folder/file")
+        elif meta.get("type") == "DIRECTORY":
+            folder_id = str(entry.get("id") or "")
+            if folder_id and folder_id not in visited \
+                    and depth < _MAX_DEPTH:
+                visited.add(folder_id)
+                recursed = True
+                stack.append((
+                    _iter_listing(link_id, folder_id, state),
+                    str(meta.get("display_name") or folder_id),
+                    depth + 1,
+                ))
+    return state["uid"], entries, False
 
 
 def resolve_direct_url(uid: str, file_id: str) -> str:
@@ -303,26 +389,48 @@ def _format_speed(bytes_per_sec: float) -> str:
     return f"{bytes_per_sec:.2f}GiB/s"
 
 
-def download_share(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
-    """Download every file in a cinestreamxzsh share link."""
+def download_share(url: str, outdir: str, progress_cb=None,
+                   playlist_cap: Optional[int] = None) -> Tuple[bool, str]:
+    """Download the files in a cinestreamxzsh share link.
+
+    Folders are recursed depth-first; ``playlist_cap`` bounds the
+    file count (and stops the folder walk early).  See the module
+    docstring for the no-cap safety guard on catalog-sized shares.
+    """
     link = parse_link(url)
     if not link["link_id"]:
         return False, "cinestreamxzsh link is missing its linkid parameter"
+    cap = int(playlist_cap) if playlist_cap else None
+    truncated = False
     try:
-        uid, files = list_share_files(link["link_id"], link["dir_id"])
+        if link["file_id"]:
+            # Single-file link: one listing page for the owner uid
+            # (and the file's name/size if it sits at the top); the
+            # download endpoint only needs uid + file_id, so there
+            # is no need to walk folders looking for it.
+            state = {"uid": ""}
+            entries = []
+            for seen, entry in enumerate(
+                    _iter_listing(link["link_id"], link["dir_id"], state)):
+                if entry.get("id") == link["file_id"]:
+                    entries = [entry]
+                    break
+                if seen >= _PAGE_SIZE:
+                    break
+                entries.append(entry)
+            uid = state["uid"]
+            entries = [e for e in entries
+                       if e.get("id") == link["file_id"]]
+            if not entries:
+                entries = [{"id": link["file_id"], "file_meta": {}}]
+        else:
+            uid, entries, truncated = collect_share_files(
+                link["link_id"], link["dir_id"], cap=cap)
+    except ShareTooLargeError as exc:
+        return False, str(exc)
     except Exception as exc:
         return False, f"cinestreamxzsh share listing failed: {exc}"
 
-    entries = [
-        f for f in files
-        if (f.get("file_meta") or {}).get("type") == "FILE"
-    ]
-    if link["file_id"]:
-        entries = [f for f in entries if f.get("id") == link["file_id"]]
-        if not entries:
-            # The file may live in a folder the listing did not open;
-            # the download endpoint only needs uid + file_id.
-            entries = [{"id": link["file_id"], "file_meta": {}}]
     if not entries:
         return False, "cinestreamxzsh share contains no downloadable files"
 
@@ -332,16 +440,42 @@ def download_share(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
     downloaded_all = 0
     started = time.monotonic()
     names: List[str] = []
+    used_names = set()
 
     for entry in entries:
         file_id = str(entry.get("id") or "")
         meta = entry.get("file_meta") or {}
         name = _safe_name(meta.get("display_name") or "", file_id)
+        if name in used_names:
+            # Same display name in another folder: prefix the folder
+            # so neither file overwrites the other in the flat outdir.
+            folder = _safe_name(entry.get("_folder") or "", "")
+            candidate = f"{folder} - {name}" if folder else name
+            suffix = 2
+            while candidate in used_names:
+                stem, dot, ext = name.rpartition(".")
+                candidate = (f"{stem} ({suffix}).{ext}" if dot
+                             else f"{name} ({suffix})")
+                suffix += 1
+            name = candidate
+        used_names.add(name)
+        dest = os.path.join(outdir, name)
+        expected = int(meta.get("size") or 0)
+        if expected and os.path.isfile(dest) \
+                and os.path.getsize(dest) == expected:
+            # Already downloaded (e.g. re-run with a higher cap).
+            downloaded_all += expected
+            names.append(name)
+            if progress_cb:
+                progress_cb(
+                    (downloaded_all * 100.0 / total) if total else 100.0,
+                    f"{len(names)}/{len(entries)} file(s)",
+                    None, downloaded_all, total or downloaded_all)
+            continue
         try:
             direct_url = resolve_direct_url(uid, file_id)
         except Exception as exc:
             return False, f"cinestreamxzsh resolve failed for {name}: {exc}"
-        dest = os.path.join(outdir, name)
         request = Request(direct_url, headers={"User-Agent": USER_AGENT})
         downloaded = 0
         file_started = time.monotonic()
@@ -416,9 +550,11 @@ def download_share(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
     if progress_cb:
         progress_cb(100.0, "downloaded", None,
                     downloaded_all, total or downloaded_all)
+    note = (f" (playlist cap {cap} reached — share has more)"
+            if truncated else "")
     if len(names) == 1:
-        return True, f"downloaded {names[0]}"
-    return True, f"downloaded {len(names)} files: {', '.join(names)}"
+        return True, f"downloaded {names[0]}{note}"
+    return True, f"downloaded {len(names)} files: {', '.join(names)}{note}"
 
 
 class CinestreamxzshExtractor(BaseExtractor):
@@ -441,22 +577,27 @@ class CinestreamxzshExtractor(BaseExtractor):
             link = parse_link(url)
             if not link["link_id"]:
                 raise RuntimeError("link is missing its linkid parameter")
-            _uid, files = list_share_files(link["link_id"], link["dir_id"])
+            # Sample only: a folders-only root can hide a whole
+            # catalog, and Detect must stay fast.
+            _uid, files, truncated = collect_share_files(
+                link["link_id"], link["dir_id"], cap=_INFO_MAX_ENTRIES)
             entries = []
             for f in files:
                 meta = f.get("file_meta") or {}
-                if meta.get("type") != "FILE":
-                    continue
                 entries.append({
                     "id": f.get("id"),
                     "title": meta.get("display_name"),
                     "ext": meta.get("extension"),
                     "filesize": meta.get("size"),
+                    "folder": f.get("_folder") or None,
                 })
             return {
                 "url": url,
                 "title": (entries[0]["title"] if len(entries) == 1
-                          else f"cinestreamxzsh share ({len(entries)} files)"),
+                          else f"cinestreamxzsh share "
+                               f"({'first ' if truncated else ''}"
+                               f"{len(entries)} files"
+                               f"{', more inside' if truncated else ''})"),
                 "extractor": self.info.name,
                 "is_playlist": len(entries) > 1,
                 "entries": entries,
@@ -468,4 +609,5 @@ class CinestreamxzshExtractor(BaseExtractor):
 
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies_path=None, **kwargs):
-        return download_share(url, outdir, kwargs.get("progress_cb"))
+        return download_share(url, outdir, kwargs.get("progress_cb"),
+                              playlist_cap=kwargs.get("playlist_cap"))

@@ -63,6 +63,13 @@ def _file(fid, name, size):
     }}
 
 
+def _dir(did, name):
+    # Directory ids must exceed 8 chars or the extractor (like the
+    # site) treats the listing as the share root.
+    return {"id": did, "file_meta": {"type": "DIRECTORY",
+                                     "display_name": name, "size": 0}}
+
+
 class CinestreamxzshDetectionTests(unittest.TestCase):
     def test_supported_shapes(self):
         ex = CinestreamxzshExtractor()
@@ -119,14 +126,22 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.outdir, ignore_errors=True)
 
-    def _run(self, files, payloads, url=SHARE_URL, progress_cb=None):
-        """payloads: file_id -> bytes served by the fake CDN."""
+    def _run(self, files, payloads, url=SHARE_URL, progress_cb=None,
+             folder_files=None, playlist_cap=None):
+        """payloads: bytes served by the fake CDN, in call order.
+
+        ``files`` is the root listing; ``folder_files`` maps a
+        directory id to its listing (default: empty folder).
+        """
         calls = []
+        folder_files = folder_files or {}
 
         def fake_api(path, payload, timeout=30):
             calls.append((path, payload))
             if path == "/v1/h5_open_data":
-                return _listing(files)
+                dir_id = payload.get("dir_id") or ""
+                return _listing(folder_files.get(dir_id, files)
+                                if dir_id else files)
             if path == "/v1/h5/download_file_url":
                 return SAMPLE_CIPHERTEXT
             raise AssertionError(path)
@@ -138,19 +153,20 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
 
         with patch.object(cs, "_api_post", fake_api), \
                 patch.object(cs, "urlopen", fake_open):
-            result = download_share(url, self.outdir, progress_cb)
+            result = download_share(url, self.outdir, progress_cb,
+                                    playlist_cap=playlist_cap)
         return result, calls
 
-    def test_downloads_all_files_skips_folders(self):
+    def test_downloads_all_files_recursing_into_folders(self):
         files = [
-            {"id": "dir-1", "file_meta": {"type": "DIRECTORY",
-                                          "display_name": "Folder"}},
             _file("f1", "clip one.mp4", 8),
-            _file("f2", "clip-two.mp4", 4),
+            {"id": "dir-00001", "file_meta": {"type": "DIRECTORY",
+                                          "display_name": "Folder"}},
         ]
         progress = []
         (ok, msg), calls = self._run(
             files, [b"12345678", b"abcd"],
+            folder_files={"dir-00001": [_file("f2", "clip-two.mp4", 4)]},
             progress_cb=lambda *a: progress.append(a))
         self.assertTrue(ok, msg)
         self.assertIn("2 files", msg)
@@ -179,7 +195,7 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(self.outdir)), ["b.mp4"])
 
     def test_empty_share_is_truthful_error(self):
-        files = [{"id": "dir-1", "file_meta": {"type": "DIRECTORY",
+        files = [{"id": "dir-00001", "file_meta": {"type": "DIRECTORY",
                                                "display_name": "Folder"}}]
         (ok, msg), _calls = self._run(files, [])
         self.assertFalse(ok)
@@ -203,20 +219,91 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertEqual(msg, "cancelled")
         self.assertEqual(os.listdir(self.outdir), [])
 
+    def test_folders_only_root_recurses(self):
+        # Alva's real share shape (linkId 2125624156862181377): the
+        # root listing is ONLY folders, files nested inside.  This
+        # used to fail with "share contains no downloadable files".
+        files = [_dir("dir-00001", "1280"), _dir("dir-00002", "1279")]
+        (ok, msg), calls = self._run(
+            files, [b"aaaa", b"bbbb", b"cccc"],
+            url="https://www.cinestreamxzsh.com/?linkId=2125624156862181377",
+            folder_files={
+                "dir-00001": [_file("f1", "a.mp4", 4),
+                              _file("f2", "b.mp4", 4)],
+                "dir-00002": [_file("f3", "c.mp4", 4)],
+            })
+        self.assertTrue(ok, msg)
+        self.assertIn("3 files", msg)
+        self.assertEqual(sorted(os.listdir(self.outdir)),
+                         ["a.mp4", "b.mp4", "c.mp4"])
+        # linkId (capital I) parsed and threaded to the API.
+        self.assertEqual(calls[0][1]["link_id"], "2125624156862181377")
+
+    def test_playlist_cap_stops_folder_walk_early(self):
+        files = [_dir("dir-00001", "1280"), _dir("dir-00002", "1279")]
+        (ok, msg), calls = self._run(
+            files, [b"aaaa", b"bbbb"], playlist_cap=2,
+            folder_files={
+                "dir-00001": [_file("f1", "a.mp4", 4),
+                              _file("f2", "b.mp4", 4),
+                              _file("f3", "c.mp4", 4)],
+                "dir-00002": [_file("f4", "d.mp4", 4)],
+            })
+        self.assertTrue(ok, msg)
+        self.assertIn("playlist cap 2 reached", msg)
+        self.assertEqual(sorted(os.listdir(self.outdir)),
+                         ["a.mp4", "b.mp4"])
+        listed = [c[1].get("dir_id") for c in calls
+                  if c[0] == "/v1/h5_open_data"]
+        self.assertNotIn("dir-00002", listed)
+
+    def test_catalog_sized_share_refused_without_cap(self):
+        files = [_dir("dir-00001", "1280")]
+        with patch.object(cs, "_NO_CAP_MAX_FILES", 3):
+            (ok, msg), calls = self._run(
+                files, [],
+                folder_files={"dir-00001": [
+                    _file(f"f{i}", f"{i}.mp4", 4) for i in range(5)]})
+        self.assertFalse(ok)
+        self.assertIn("Playlist cap", msg)
+        self.assertEqual(os.listdir(self.outdir), [])
+        resolves = [c for c in calls
+                    if c[0] == "/v1/h5/download_file_url"]
+        self.assertEqual(resolves, [])
+
+    def test_same_name_in_two_folders_does_not_overwrite(self):
+        files = [_dir("dir-00001", "1280"), _dir("dir-00002", "1279")]
+        (ok, msg), _calls = self._run(
+            files, [b"aaaa", b"bbbb"],
+            folder_files={
+                "dir-00001": [_file("f1", "same.mp4", 4)],
+                "dir-00002": [_file("f2", "same.mp4", 4)],
+            })
+        self.assertTrue(ok, msg)
+        self.assertEqual(sorted(os.listdir(self.outdir)),
+                         ["1279 - same.mp4", "same.mp4"])
+
     def test_extract_info_lists_entries(self):
         files = [
-            {"id": "dir-1", "file_meta": {"type": "DIRECTORY",
-                                          "display_name": "Folder"}},
+            _dir("dir-00001", "Folder"),
             _file("f1", "a.mp4", 10),
             _file("f2", "b.mp4", 20),
         ]
-        with patch.object(cs, "_api_post",
-                          lambda path, payload, timeout=30: _listing(files)):
+        folder_files = {"dir-00001": [_file("f3", "c.mp4", 30)]}
+
+        def fake_api(path, payload, timeout=30):
+            dir_id = payload.get("dir_id") or ""
+            return _listing(folder_files.get(dir_id, files)
+                            if dir_id else files)
+
+        with patch.object(cs, "_api_post", fake_api):
             info = CinestreamxzshExtractor().extract_info(SHARE_URL)
         self.assertTrue(info["is_playlist"])
+        # Depth-first: the folder's file comes before root files.
         self.assertEqual([e["title"] for e in info["entries"]],
-                         ["a.mp4", "b.mp4"])
-        self.assertEqual(info["entries"][1]["filesize"], 20)
+                         ["c.mp4", "a.mp4", "b.mp4"])
+        self.assertEqual(info["entries"][0]["folder"], "Folder")
+        self.assertEqual(info["entries"][2]["filesize"], 20)
 
 
 if __name__ == "__main__":
