@@ -63,7 +63,7 @@ class ShareIndexTests(unittest.TestCase):
         state = {"fail": True}
 
         def flaky(dir_id):
-            if dir_id == "dir-00002" and state["fail"]:
+            if dir_id == "dir-00001" and state["fail"]:
                 raise RuntimeError("share API dropped")
             return self._list(dir_id)
 
@@ -78,7 +78,7 @@ class ShareIndexTests(unittest.TestCase):
         self.assertEqual(result["files"], 5)
         # Resume does not re-list the root or finished folders.
         self.assertNotIn("", self.calls)
-        self.assertNotIn("dir-00001", self.calls)
+        self.assertNotIn("dir-00002", self.calls)
 
     def test_refresh_rebuilds(self):
         share_index.build("link1", self._list, delay=0)
