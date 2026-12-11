@@ -4,6 +4,13 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>AIO Downloader</title>
+<meta name="theme-color" content="#141414">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/icon-192.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="AIO">
 <style>
 /* ============================================================
    AIO DOWNLOADER "DL-01" — instrument faceplate system
@@ -1877,13 +1884,37 @@ input.svc-input{outline:none}
     }
     if (els.saveSettingsBtn) els.saveSettingsBtn.addEventListener('click', saveSettings);
 
+    // ----- PWA: service worker + share-target intake -----
+    // Android Share -> AIO Downloader lands here with ?url=/text=/
+    // title= params; extract the first link and pre-fill the input.
+    function intakeSharedLink() {
+        try {
+            const params = new URLSearchParams(location.search);
+            const shared = [params.get('url'), params.get('text'), params.get('title')]
+                .filter(Boolean).join(' ');
+            if (!shared) return;
+            const match = shared.match(/https?:\/\/[^\s"'<>]+/);
+            if (!match) return;
+            els.url.value = match[0];
+            onUrlChanged();
+            setDetector('▸ SHARED LINK LOADED — HIT DETECT OR DOWNLOAD', '');
+            showToast('Shared link loaded', 'ok');
+            history.replaceState(null, '', location.pathname);
+        } catch {}
+    }
+    if ('serviceWorker' in navigator) {
+        navigator.serviceWorker.register('/sw.js').catch(() => {});
+    }
+
     refreshFormatUI();
     refreshAria2UI();
+    refreshForceUI();
     updateBatchLabel();
     renderProfileChips();
     loadExtractors();
     loadJobs();
     loadSettings();
+    intakeSharedLink();
     setInterval(loadJobs, 2000);
 </script>
 </body>

@@ -1025,6 +1025,42 @@ if FLASK_AVAILABLE:
         # Serves static/index.html
         return send_from_directory(str(STATIC_DIR), "index.html")
 
+    def _pwa_asset(filename, mimetype):
+        # PWA assets ship with the code; the state dir's static/ is a
+        # symlink to them in the container, but fall back to the
+        # checkout's static/ so a bare state dir still serves them.
+        for base in (STATIC_DIR, Path(__file__).resolve().parent / "static"):
+            if (base / filename).is_file():
+                return send_from_directory(str(base), filename,
+                                           mimetype=mimetype)
+        return jsonify({"error": "not found"}), 404
+
+    @app.route("/manifest.webmanifest")
+    def pwa_manifest():
+        return _pwa_asset("manifest.webmanifest",
+                          "application/manifest+json")
+
+    @app.route("/sw.js")
+    def pwa_service_worker():
+        # Served from the root so its scope covers the whole app.
+        resp = _pwa_asset("sw.js", "application/javascript")
+        if hasattr(resp, "headers"):
+            resp.headers["Service-Worker-Allowed"] = "/"
+            resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    @app.route("/icon-192.png")
+    def pwa_icon_192():
+        return _pwa_asset("icon-192.png", "image/png")
+
+    @app.route("/icon-512.png")
+    def pwa_icon_512():
+        return _pwa_asset("icon-512.png", "image/png")
+
+    @app.route("/apple-touch-icon.png")
+    def pwa_apple_icon():
+        return _pwa_asset("apple-touch-icon.png", "image/png")
+
     @app.route("/api/download", methods=["POST"])
     def api_download():
         use_aria2 = request.form.get("use_aria2", "false").lower() in ("1", "true", "yes", "on")
