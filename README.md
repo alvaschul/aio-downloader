@@ -21,6 +21,12 @@ All-in-one video downloader powered by yt-dlp — YouTube, TikTok and 1,000+ oth
 - **Per-Site Quality Rules**: Set a default format per site in settings (e.g. YouTube → `720p`, TikTok → `best`); it applies whenever you don't pick a format for a download
 - **Site Detection**: Automatic extractor detection with `/api/detect` endpoint
 - **Extractor API**: Query `/api/extractors` to see all supported sites
+- **Already-Downloaded Memory**: Every confirmed Drive upload is recorded in a local ledger (`download-ledger.sqlite3` in the state dir). Re-grabbing a share/playlist/URL skips files already in Drive ("N skipped — already in Drive"); picker rows are marked **IN DRIVE**; a Force switch re-downloads anyway. Historical jobs are backfilled on startup
+- **Share + Playlist Pickers**: Detect on a cinestreamxzsh share link or a YouTube playlist lists folders/videos with thumbnails — check exactly what to download. Catalog shares can build a background filename index (gentle, resumable) for search across all folders
+- **Installable PWA + Share Target**: Add AIO to the home screen; Android Share → AIO Downloader pre-fills the link from TikTok/Instagram/Chrome
+- **Job-Done Notifications**: Browser notifications (while the app is open/backgrounded) and an optional webhook URL that receives a JSON POST on finish/failure
+- **Queue Controls**: Pause/resume (queued or running), reorder queued jobs, bulk-retry failed, clear completed
+- **Drive Folder Picker**: Choose the destination folder per download from your Drive's folder list (or create one); the pick is remembered as the default
 
 ## Platforms
 
