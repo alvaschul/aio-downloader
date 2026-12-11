@@ -22,6 +22,8 @@ import json
 import re
 import threading
 import queue
+import signal
+from collections import deque
 import argparse
 import time
 import logging
@@ -177,7 +179,100 @@ STATIC_DIR.mkdir(parents=True, exist_ok=True)
 # In-memory job store + persistence lock
 JOBS = {}
 JOBS_LOCK = threading.RLock()
-TASK_QUEUE = queue.Queue()
+
+
+class JobQueue:
+    """Ordered pending-job queue with reorder + pause-aware picking.
+
+    Workers take the first *runnable* job (queued and not paused);
+    paused-queued jobs keep their place without blocking later jobs.
+    put/get/task_done/empty keep the old queue.Queue surface for
+    callers/tests that drain it.
+    """
+
+    def __init__(self):
+        self._ids = deque()
+        self._cond = threading.Condition()
+
+    def put(self, jobid):
+        with self._cond:
+            self._ids.append(jobid)
+            self._cond.notify_all()
+
+    def empty(self):
+        with self._cond:
+            return not self._ids
+
+    def qsize(self):
+        with self._cond:
+            return len(self._ids)
+
+    def task_done(self):
+        pass
+
+    def get(self, timeout=None):
+        with self._cond:
+            if timeout is not None:
+                self._cond.wait_for(lambda: bool(self._ids), timeout)
+            if not self._ids:
+                raise queue.Empty
+            return self._ids.popleft()
+
+    def snapshot(self):
+        with self._cond:
+            return list(self._ids)
+
+    def wake(self):
+        with self._cond:
+            self._cond.notify_all()
+
+    def move(self, jobid, direction, is_queued):
+        """Swap *jobid* with the neighbouring queued job.
+
+        direction -1 = earlier, +1 = later. Returns True if moved.
+        Non-queued ids in the deque (stale) are skipped over.
+        """
+        with self._cond:
+            ids = list(self._ids)
+            if jobid not in ids:
+                return False
+            i = ids.index(jobid)
+            j = i + direction
+            while 0 <= j < len(ids) and not is_queued(ids[j]):
+                j += direction
+            if not (0 <= j < len(ids)):
+                return False
+            ids[i], ids[j] = ids[j], ids[i]
+            self._ids = deque(ids)
+            self._cond.notify_all()
+            return True
+
+    def next_runnable(self, classify, timeout=1.0):
+        """Pop and return the first runnable job id, or None.
+
+        classify(jobid) -> 'run' | 'skip' (keep waiting, e.g. paused)
+        | 'drop' (stale: cancelled/removed/finished).
+        """
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while True:
+                for jobid in list(self._ids):
+                    verdict = classify(jobid)
+                    if verdict == "drop":
+                        self._ids.remove(jobid)
+                    elif verdict == "run":
+                        self._ids.remove(jobid)
+                        return jobid
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
+                self._cond.wait(remaining)
+
+
+TASK_QUEUE = JobQueue()
+# Jobs paused while running: their progress callback blocks (and a
+# yt-dlp subprocess is SIGSTOPped) until resumed or cancelled.
+PAUSED_JOBS = set()
 
 # Cancellation support for interactive queue management.
 # CANCEL_EVENTS[jobid] = threading.Event set when the user cancels a running job
@@ -215,7 +310,7 @@ def save_jobs():
 # Jobs in these states have no live worker after a restart: the process
 # that owned them is gone, so nothing will ever move them again. Every
 # other status in the store is terminal and is left exactly as saved.
-NON_TERMINAL_STATUSES = ("queued", "running", "uploading", "cancelling")
+NON_TERMINAL_STATUSES = ("queued", "running", "uploading", "cancelling", "paused")
 INTERRUPTED_MESSAGE = "Interrupted by server restart — retry resumes from the partial file"
 
 def reconcile_interrupted_jobs():
@@ -764,11 +859,19 @@ def process_job(jobid):
 
     # Progress callback updates the in-memory job live
     def _cb(pct, speed, err, downloaded=None, total=None):
-        with CANCEL_LOCK:
-            ev = CANCEL_EVENTS.get(jobid)
-            cancelled = jobid in CANCELLED
-        if (ev is not None and ev.is_set()) or cancelled:
-            raise InterruptedError("cancelled")
+        # Pause: block here (download stalls between chunks; a yt-dlp
+        # subprocess is also SIGSTOPped by the pause endpoint) until
+        # resumed. Cancel still interrupts a paused job.
+        while True:
+            with CANCEL_LOCK:
+                ev = CANCEL_EVENTS.get(jobid)
+                cancelled = jobid in CANCELLED
+                paused = jobid in PAUSED_JOBS
+            if (ev is not None and ev.is_set()) or cancelled:
+                raise InterruptedError("cancelled")
+            if not paused:
+                break
+            time.sleep(0.2)
         with JOBS_LOCK:
             if jobid in JOBS:
                 if pct is not None:
@@ -924,6 +1027,30 @@ def process_job(jobid):
             save_jobs()
 
 
+def _classify_queued(jobid):
+    with JOBS_LOCK:
+        job = JOBS.get(jobid)
+        if not job:
+            return "drop"
+        if job.get("status") != "queued":
+            return "drop"
+        if job.get("paused"):
+            return "skip"
+        return "run"
+
+
+def _signal_proc(jobid, sig):
+    with CANCEL_LOCK:
+        proc = ACTIVE_PROCS.get(jobid)
+    if proc is not None and proc.poll() is None:
+        try:
+            os.kill(proc.pid, sig)
+            return True
+        except Exception:
+            return False
+    return False
+
+
 def worker():
     """One worker of the download pool. Workers are interchangeable: each
     pulls job ids from the shared queue and runs process_job(). Cancel
@@ -937,27 +1064,12 @@ def worker():
             with WORKER_LOCK:
                 if _ACTIVE_WORKERS > _workers_wanted():
                     return
-            try:
-                jobid = TASK_QUEUE.get(timeout=1)
-            except queue.Empty:
-                continue
+            jobid = TASK_QUEUE.next_runnable(_classify_queued, timeout=1)
             if jobid is None:
-                TASK_QUEUE.task_done()
-                return
-            # Skip jobs that were cancelled while still queued.
+                continue
             with CANCEL_LOCK:
-                was_cancelled = jobid in CANCEL_EVENTS or jobid in CANCELLED
                 CANCEL_EVENTS.pop(jobid, None)
                 CANCELLED.discard(jobid)
-            if was_cancelled:
-                with JOBS_LOCK:
-                    if jobid in JOBS:
-                        JOBS[jobid]["status"] = "cancelled"
-                        JOBS[jobid]["message"] = "Cancelled by user"
-                        JOBS[jobid]["finished_at"] = str(datetime.utcnow())
-                        save_jobs()
-                TASK_QUEUE.task_done()
-                continue
             try:
                 process_job(jobid)
             except Exception as e:
@@ -966,7 +1078,9 @@ def worker():
                         JOBS[jobid]["status"] = "error"
                         JOBS[jobid]["message"] = f"Worker failed: {e}"
                         save_jobs()
-            TASK_QUEUE.task_done()
+            finally:
+                with CANCEL_LOCK:
+                    PAUSED_JOBS.discard(jobid)
     finally:
         with WORKER_LOCK:
             _ACTIVE_WORKERS -= 1
@@ -1287,21 +1401,125 @@ if FLASK_AVAILABLE:
                     CANCEL_EVENTS[jobid] = threading.Event()  # picked up by worker
                     CANCELLED.add(jobid)
                 return jsonify({"status": "cancelled"})
-            if job["status"] == "running":
+            if job["status"] in ("running", "paused"):
                 with CANCEL_LOCK:
                     CANCEL_EVENTS[jobid] = threading.Event()
                     CANCELLED.add(jobid)
+                    PAUSED_JOBS.discard(jobid)
                     proc = ACTIVE_PROCS.get(jobid)
-                    if proc and proc.poll() is None:
-                        try:
-                            proc.terminate()
-                        except Exception:
-                            pass
+                # A SIGSTOPped process must be continued before it can
+                # act on SIGTERM.
+                _signal_proc(jobid, signal.SIGCONT)
+                if proc and proc.poll() is None:
+                    try:
+                        proc.terminate()
+                    except Exception:
+                        pass
                 job["message"] = "Cancelling..."
                 save_jobs()
                 return jsonify({"status": "cancelling"})
             # already finished/errored/cancelled
             return jsonify({"status": job["status"]})
+
+    @app.route("/api/pause/<jobid>", methods=["POST"])
+    def api_pause(jobid):
+        with JOBS_LOCK:
+            job = JOBS.get(jobid)
+            if not job:
+                return jsonify({"error": "job not found"}), 404
+            if job["status"] == "queued":
+                job["paused"] = True
+                job["message"] = "Paused — in queue"
+                save_jobs()
+                return jsonify({"status": "queued", "paused": True})
+            if job["status"] == "running":
+                with CANCEL_LOCK:
+                    PAUSED_JOBS.add(jobid)
+                _signal_proc(jobid, signal.SIGSTOP)
+                job["status"] = "paused"
+                job["message"] = "Paused"
+                save_jobs()
+                return jsonify({"status": "paused"})
+            return jsonify({"status": job["status"]})
+
+    @app.route("/api/resume/<jobid>", methods=["POST"])
+    def api_resume(jobid):
+        with JOBS_LOCK:
+            job = JOBS.get(jobid)
+            if not job:
+                return jsonify({"error": "job not found"}), 404
+            if job["status"] == "queued" and job.get("paused"):
+                job["paused"] = False
+                job["message"] = ""
+                save_jobs()
+                TASK_QUEUE.wake()
+                return jsonify({"status": "queued", "paused": False})
+            if job["status"] == "paused":
+                with CANCEL_LOCK:
+                    PAUSED_JOBS.discard(jobid)
+                _signal_proc(jobid, signal.SIGCONT)
+                job["status"] = "running"
+                job["message"] = ""
+                save_jobs()
+                return jsonify({"status": "running"})
+            return jsonify({"status": job["status"]})
+
+    @app.route("/api/move/<jobid>", methods=["POST"])
+    def api_move(jobid):
+        data = request.get_json(silent=True) or {}
+        raw = data.get("direction", request.form.get("direction", ""))
+        try:
+            direction = -1 if int(raw) < 0 else 1
+        except (TypeError, ValueError):
+            return jsonify({"error": "direction must be -1 or 1"}), 400
+        with JOBS_LOCK:
+            job = JOBS.get(jobid)
+            if not job:
+                return jsonify({"error": "job not found"}), 404
+            if job.get("status") != "queued":
+                return jsonify({"error": "only queued jobs can move"}), 400
+
+        def _is_queued(jid):
+            with JOBS_LOCK:
+                j = JOBS.get(jid)
+                return bool(j and j.get("status") == "queued")
+
+        moved = TASK_QUEUE.move(jobid, direction, _is_queued)
+        return jsonify({"moved": moved, "order": TASK_QUEUE.snapshot()})
+
+    @app.route("/api/retry-failed", methods=["POST"])
+    def api_retry_failed():
+        with JOBS_LOCK:
+            failed = [dict(j) for j in JOBS.values()
+                      if j.get("status") == "error"]
+        new_ids = []
+        for job in failed:
+            orig_fmt = job.get("format_requested") if "format_requested" in job else job.get("format")
+            new_ids.append(enqueue_download(
+                job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"),
+                cookies_path=job.get("cookies"), outdir=job.get("outdir"),
+                cf_clearance=job.get("cf_clearance"),
+                playlist_cap=job.get("playlist_cap"),
+                gdrive_folder=job.get("gdrive_folder"),
+                selection=job.get("selection"),
+                force=bool(job.get("force_redownload"))))
+        return jsonify({"retried": len(new_ids), "new_job_ids": new_ids})
+
+    @app.route("/api/clear-completed", methods=["POST"])
+    def api_clear_completed():
+        with JOBS_LOCK:
+            removed = [jid for jid, j in JOBS.items()
+                       if j.get("status") in ("done", "cancelled")]
+            for jid in removed:
+                del JOBS[jid]
+            save_jobs()
+        with CANCEL_LOCK:
+            for jid in removed:
+                CANCEL_EVENTS.pop(jid, None)
+                ACTIVE_PROCS.pop(jid, None)
+                CANCELLED.discard(jid)
+                PAUSED_JOBS.discard(jid)
+        return jsonify({"status": "cleared", "removed": len(removed)})
 
     @app.route("/api/remove/<jobid>", methods=["POST"])
     def api_remove(jobid):
@@ -1314,6 +1532,7 @@ if FLASK_AVAILABLE:
             CANCEL_EVENTS.pop(jobid, None)
             ACTIVE_PROCS.pop(jobid, None)
             CANCELLED.discard(jobid)
+            PAUSED_JOBS.discard(jobid)
         return jsonify({"status": "removed"})
 
     @app.route("/api/clear", methods=["POST"])
