@@ -198,6 +198,7 @@ form#downloadForm{display:contents}
 .ptag{display:inline-block;font-family:var(--mono);font-size:8.5px;font-weight:700;letter-spacing:.12em;
   background:var(--ink);color:var(--panel);padding:1px 5px;margin-right:6px;vertical-align:2px}
 .ptag.file{background:var(--surface);color:var(--ink);border:1px solid var(--ink)}
+.ptag.drive{background:var(--led-green);color:#fff}
 .popen{flex:none;display:flex;align-items:center;padding:0 12px;font-family:var(--mono);
   font-size:18px;font-weight:700;color:var(--accent-deep)}
 .picker-empty{padding:24px 14px;text-align:center;font-family:var(--mono);font-size:11px;
@@ -460,6 +461,10 @@ input.svc-input{outline:none}
         <div id="pickerStatus" class="picker-status" aria-live="polite"></div>
         <div id="pickerList" class="picker-list"></div>
         <button class="key small picker-more" type="button" id="pickerMore" hidden>Show more</button>
+        <label class="switchrow" style="margin-top:10px;cursor:pointer">
+          <span class="lbl" style="color:var(--ink)"><b>Force</b> — re-download even if in Drive</span>
+          <input type="checkbox" id="pickerForce" style="width:26px;height:26px;accent-color:var(--accent)">
+        </label>
         <div id="pickerSummary" class="picker-summary">NOTHING SELECTED</div>
         <button class="transport-key picker-download" type="button" id="pickerDownload" disabled><span class="tri">▼</span><span id="pickerDownloadLabel">DOWNLOAD SELECTED</span></button>
         <div class="hint">Check a folder to take everything inside it, or open it and pick single files. Folder count/size loads when the folder is opened or checked — the share itself does not provide it upfront.</div>
@@ -519,6 +524,13 @@ input.svc-input{outline:none}
         <button class="switch" type="button" id="aria2Switch" role="switch" aria-checked="false" aria-label="Use aria2 acceleration" title="aria2 acceleration"></button>
       </div>
       <div class="hint">Faster segmented downloads when aria2c is running.</div>
+
+      <div class="switchrow">
+        <span class="lbl" style="color:var(--ink)"><b>Force re-download</b> — ignore in-Drive memory</span>
+        <input type="checkbox" id="forceRedownload" class="sr-only">
+        <button class="switch" type="button" id="forceSwitch" role="switch" aria-checked="false" aria-label="Force re-download" title="Force re-download"></button>
+      </div>
+      <div class="hint">Files already uploaded to Drive are skipped automatically. Turn this on to grab them again anyway.</div>
 
       <div class="accessrow">
         <label class="mini" for="cookies">COOKIES · <b id="cookiesName">none loaded</b> — tap to add .txt</label>
@@ -688,6 +700,9 @@ input.svc-input{outline:none}
         pickerSummary: document.getElementById('pickerSummary'),
         pickerDownload: document.getElementById('pickerDownload'),
         pickerDownloadLabel: document.getElementById('pickerDownloadLabel'),
+        pickerForce: document.getElementById('pickerForce'),
+        forceRedownload: document.getElementById('forceRedownload'),
+        forceSwitch: document.getElementById('forceSwitch'),
         jobsList: document.getElementById('jobsList'),
         clearBtn: document.getElementById('clearBtn'),
         filters: document.getElementById('filters'),
@@ -790,6 +805,15 @@ input.svc-input{outline:none}
         els.aria2Switch.setAttribute('aria-checked', els.useAria2.checked ? 'true' : 'false');
     }
     els.aria2Switch.addEventListener('click', () => { els.useAria2.checked = !els.useAria2.checked; refreshAria2UI(); });
+
+    // ----- Force re-download (shared by transport + picker) -----
+    function refreshForceUI() {
+        els.forceSwitch.classList.toggle('on', els.forceRedownload.checked);
+        els.forceSwitch.setAttribute('aria-checked', els.forceRedownload.checked ? 'true' : 'false');
+        if (els.pickerForce) els.pickerForce.checked = els.forceRedownload.checked;
+    }
+    els.forceSwitch.addEventListener('click', () => { els.forceRedownload.checked = !els.forceRedownload.checked; refreshForceUI(); renderPicker(); });
+    els.pickerForce.addEventListener('change', () => { els.forceRedownload.checked = els.pickerForce.checked; refreshForceUI(); renderPicker(); });
 
     // ----- Cookies well + saved profiles (browser-local) -----
     // Profiles live in localStorage under PROFILE_KEY as
@@ -1124,7 +1148,7 @@ input.svc-input{outline:none}
     function selectPickerFile(entry) {
         picker.files.set(entry.id, {
             id: entry.id, name: entry.name, size: entry.size || 0,
-            parent_dir_id: pickerCurrentDir(), folder: pickerCurrentName(),
+            parent_dir_id: pickerCurrentDir(), folder: pickerCurrentName(), in_drive: !!entry.in_drive,
             path: picker.stack.map(x => x.id),
         });
     }
@@ -1146,6 +1170,9 @@ input.svc-input{outline:none}
             if (st.subfolders) partial++;
         }
         let line = `<b>${dirCount} FOLDER${dirCount === 1 ? '' : 'S'} · ${fileCount} FILE${fileCount === 1 ? '' : 'S'} SELECTED</b><br>`;
+        const inDrivePicked = [...picker.files.values()].filter(f => f.in_drive).length;
+        if (inDrivePicked && !els.forceRedownload.checked) line += `${inDrivePicked} ALREADY IN DRIVE — WILL SKIP<br>`;
+        if (inDrivePicked && els.forceRedownload.checked) line += `${inDrivePicked} ALREADY IN DRIVE — FORCE ON, RE-DOWNLOADING<br>`;
         line += `${knownFiles} FILES · ${fmtBytes(knownBytes)}`;
         if (uncounted) line += ` KNOWN + ${uncounted} FOLDER${uncounted === 1 ? '' : 'S'} UNCOUNTED`;
         if (partial) line += ` + NESTED FOLDERS IN ${partial} PICK${partial === 1 ? '' : 'S'}`;
@@ -1216,7 +1243,8 @@ input.svc-input{outline:none}
                     ' · tap name to open';
             } else {
                 meta = `${fmtBytes(entry.size || 0)}${entry.extension ? ' · ' + entry.extension : ''}` +
-                    (entry.duration ? ` · ${fmtDuration(entry.duration)}` : '');
+                    (entry.duration ? ` · ${fmtDuration(entry.duration)}` : '') +
+                    (entry.in_drive ? ' · already in Drive — skips unless Force' : '');
             }
             const thumb = entry.thumbnail ||
                 (isDir ? picker.dirThumbs.get(entry.id) : null);
@@ -1225,7 +1253,7 @@ input.svc-input{outline:none}
               <label class="pcheck"><input type="checkbox" data-picker-check data-kind="${entry.type}" data-id="${escapeHtml(entry.id)}" ${checked ? 'checked' : ''} ${ancestor || picker.loading ? 'disabled' : ''} aria-label="Select ${escapeHtml(entry.name)}"><span class="box">✓</span></label>
               ${thumbHtml}
               <button class="pmain" type="button" ${isDir ? `data-picker-open="${escapeHtml(entry.id)}"` : `data-picker-file="${escapeHtml(entry.id)}"`} ${picker.loading ? 'disabled' : ''} aria-label="${isDir ? 'Open folder' : 'Toggle file'} ${escapeHtml(entry.name)}">
-                <span class="pname"><span class="ptag${isDir ? '' : ' file'}">${isDir ? 'DIR' : 'FILE'}</span>${escapeHtml(entry.name)}</span>
+                <span class="pname"><span class="ptag${isDir ? '' : ' file'}">${isDir ? 'DIR' : 'FILE'}</span>${entry.in_drive ? '<span class="ptag drive">IN DRIVE</span>' : ''}${escapeHtml(entry.name)}</span>
                 <span class="pmeta">${escapeHtml(meta)}</span>
               </button>
               ${isDir ? '<span class="popen">›</span>' : ''}
@@ -1341,6 +1369,7 @@ input.svc-input{outline:none}
         formData.append('selection', JSON.stringify(selection));
         if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
         formData.append('use_aria2', 'false');
+        formData.append('force', els.forceRedownload.checked ? 'true' : 'false');
         appendCookies(formData);
         if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
         picker.submitting = true;
@@ -1380,6 +1409,7 @@ input.svc-input{outline:none}
         if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
         if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
         formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
+        formData.append('force', els.forceRedownload.checked ? 'true' : 'false');
         appendCookies(formData);
         if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
 
@@ -1413,6 +1443,7 @@ input.svc-input{outline:none}
         if (els.playlistCap && els.playlistCap.value) formData.append('playlist_cap', els.playlistCap.value);
         if (els.driveFolderOverride && els.driveFolderOverride.value.trim()) formData.append('gdrive_folder', els.driveFolderOverride.value.trim());
         formData.append('use_aria2', els.useAria2.checked ? 'true' : 'false');
+        formData.append('force', els.forceRedownload.checked ? 'true' : 'false');
         appendCookies(formData);
         if (els.cfClearance && els.cfClearance.value.trim()) formData.append('cf_clearance', els.cfClearance.value.trim());
 

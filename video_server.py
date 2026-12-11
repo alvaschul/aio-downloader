@@ -80,6 +80,15 @@ except Exception as e:
     GDRIVE_AVAILABLE = False
     logger.warning(f"gdrive_upload not available: {e}")
 
+# Already-downloaded memory (skip files already in Drive)
+try:
+    import download_ledger as _ledger
+    LEDGER_AVAILABLE = True
+except Exception as e:
+    _ledger = None
+    LEDGER_AVAILABLE = False
+    logger.warning(f"download_ledger not available: {e}")
+
 # Local Drive settings (which account/folder uploads use on THIS machine)
 try:
     import drive_settings as _drive_settings
@@ -292,7 +301,16 @@ def normalize_selection(selection):
     return normalized
 
 
-def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None, selection=None):
+def url_source_key(url, extractor_key=None):
+    """Stable ledger identity for a plain (non-picker) download URL."""
+    if extractor_key == "youtube" or "youtube.com" in (url or "") or "youtu.be" in (url or ""):
+        m = re.search(r"(?:v=|youtu\.be/|/shorts/|/live/)([A-Za-z0-9_-]{6,})", url or "")
+        if m and "list=" not in (url or ""):
+            return f"youtube:{m.group(1)}"
+    return f"url:{(url or '').strip()}"
+
+
+def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None, selection=None, force=False):
     jobid = str(uuid.uuid4())
 
     # Format resolution: explicit choice > site rule for the host > default.
@@ -321,6 +339,7 @@ def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=N
         "cf_clearance": cf_clearance or None,
         "playlist_cap": int(playlist_cap) if playlist_cap else None,
         "selection": normalize_selection(selection),
+        "force_redownload": bool(force),
         "gdrive_folder": (str(gdrive_folder).strip() or None) if gdrive_folder else None,
         "gdrive_dest": drive_dest_label(gdrive_folder),
         "outdir": str(outdir or OUT_DIR),
@@ -671,6 +690,22 @@ def maybe_upload(jobid):
                     logger.warning(f"Auto-upload OK but local delete failed for {target}: {de}")
         for item in uploaded:
             logger.info(f"Auto-upload {item['name']}: OK")
+        if LEDGER_AVAILABLE and uploaded:
+            with JOBS_LOCK:
+                _job = JOBS.get(jobid) or {}
+                file_sources = dict(_job.get("file_sources") or {})
+                job_url = _job.get("url")
+                job_extractor = _job.get("extractor")
+            for item in uploaded:
+                source_key = (file_sources.get(item.get("path"))
+                              or file_sources.get(item.get("name")))
+                if not source_key and len(uploaded) == 1 and job_url:
+                    source_key = url_source_key(job_url, job_extractor)
+                _ledger.record(
+                    source_key=source_key, extractor=job_extractor,
+                    name=item.get("name"), size=item.get("size"),
+                    drive_id=item.get("id"), drive_link=item.get("link"),
+                    job_id=jobid)
         for error in errors:
             logger.info(f"Auto-upload FAIL {error}")
         with JOBS_LOCK:
@@ -754,16 +789,51 @@ def process_job(jobid):
                 JOBS[jobid]["playlist_total"] = total
                 save_jobs()
 
+    force = bool(job.get("force_redownload"))
+    extractor_key = job.get("extractor", "generic")
+    # Plain paste-and-go skip: a single known URL already in Drive is
+    # not downloaded again (picker/cinestream jobs skip per file
+    # inside the extractor instead).
+    if (LEDGER_AVAILABLE and not force and not selection
+            and extractor_key != "cinestreamxzsh" and not playlist_cap):
+        known = _ledger.lookup(
+            source_key=url_source_key(url, extractor_key))
+        if known:
+            with JOBS_LOCK:
+                job["status"] = "done"
+                job["progress"] = 100.0
+                job["message"] = "1 skipped — already in Drive"
+                job["skipped_count"] = 1
+                if known.get("drive_link") or known.get("drive_id"):
+                    job["gdrive"] = {
+                        "id": known.get("drive_id"),
+                        "name": known.get("name"),
+                        "link": known.get("drive_link"),
+                    }
+                job["finished_at"] = str(datetime.utcnow())
+                save_jobs()
+            return
+
     # Route any registered site extractor (except generic fallback) through its
     # own download() — e.g. streamrizz (custom HLS resolver) or playmogo (reports
     # unsupported with a truthful reason instead of a raw yt-dlp 403).
-    extractor_key = job.get("extractor", "generic")
     if extractor_key not in ("generic",) and EXTRACTORS_AVAILABLE:
         try:
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor and extractor.info.name != "generic":
                 fmt_selector, _fmt_extra = resolve_format(fmt)
-                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance, playlist_cap=playlist_cap, selection=selection)
+                report = {}
+                success, message = extractor.download(url, str(outdir), fmt_selector, cookies, progress_cb=_cb, cf_clearance=cf_clearance, playlist_cap=playlist_cap, selection=selection, ledger=_ledger if LEDGER_AVAILABLE else None, force=force, report=report)
+                with JOBS_LOCK:
+                    if report.get("skipped"):
+                        job["skipped_count"] = len(report["skipped"])
+                        job["skipped_files"] = [
+                            f.get("name") for f in report["skipped"]][:50]
+                    if report.get("files"):
+                        job["file_sources"] = {
+                            f.get("path"): f.get("source_key")
+                            for f in report["files"] if f.get("source_key")}
+                    save_jobs()
                 with CANCEL_LOCK:
                     CANCEL_EVENTS.pop(jobid, None)
                     ACTIVE_PROCS.pop(jobid, None)
@@ -937,6 +1007,14 @@ def ensure_workers():
 # Start the background worker pool
 ensure_workers()
 load_jobs()
+if LEDGER_AVAILABLE:
+    try:
+        with JOBS_LOCK:
+            _backfilled = _ledger.backfill_from_jobs(dict(JOBS))
+        if _backfilled:
+            logger.info(f"Ledger backfill: {_backfilled} historical upload(s)")
+    except Exception as e:
+        logger.warning(f"Ledger backfill failed: {e}")
 
 # Flask routes and simple static site
 if FLASK_AVAILABLE:
@@ -971,6 +1049,7 @@ if FLASK_AVAILABLE:
             return jsonify({"error": "missing url"}), 400
 
         gdrive_folder = (request.form.get("gdrive_folder") or "").strip() or None
+        force = request.form.get("force", "false").lower() in ("1", "true", "yes", "on")
 
         selection = None
         raw_selection = request.form.get("selection")
@@ -1001,7 +1080,7 @@ if FLASK_AVAILABLE:
 
         job_ids = []
         for u in urls:
-            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap, gdrive_folder=gdrive_folder, selection=selection))
+            job_ids.append(enqueue_download(u, fmt=fmt, use_aria2=use_aria2, cookies_path=cookies_file, outdir=OUT_DIR, cf_clearance=cf_clearance, playlist_cap=playlist_cap, gdrive_folder=gdrive_folder, selection=selection, force=force))
 
         if len(job_ids) == 1:
             return jsonify({"job_id": job_ids[0]})
@@ -1072,7 +1151,7 @@ if FLASK_AVAILABLE:
             # resolution from the ORIGINAL request (jobs saved before
             # format_requested existed fall back to their resolved format)
             orig_fmt = job.get("format_requested") if "format_requested" in job else job.get("format")
-            newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"), selection=job.get("selection"))
+            newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"), selection=job.get("selection"), force=bool(job.get("force_redownload")))
             return jsonify({"new_job_id": newjid})
 
     @app.route("/api/cancel/<jobid>", methods=["POST"])
@@ -1198,7 +1277,19 @@ if FLASK_AVAILABLE:
         else:
             dir_id = None
         try:
-            return jsonify(extractor.list_picker(url, dir_id=dir_id))
+            listing = extractor.list_picker(url, dir_id=dir_id)
+            if LEDGER_AVAILABLE:
+                files = [e for e in listing.get("entries", [])
+                         if e.get("type") == "file"]
+                rows = _ledger.lookup_many([
+                    {"source_key": f"cinestreamxzsh:{listing.get('link_id')}:{e.get('id')}",
+                     "name": e.get("name"), "size": e.get("size")}
+                    for e in files])
+                for entry, row in zip(files, rows):
+                    entry["in_drive"] = row is not None
+                    if row and row.get("drive_link"):
+                        entry["drive_link"] = row["drive_link"]
+            return jsonify(listing)
         except Exception as e:
             logger.error(f"Error listing share: {e}")
             return jsonify({"error": str(e)}), 502

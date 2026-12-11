@@ -627,7 +627,10 @@ def _format_speed(bytes_per_sec: float) -> str:
 
 def download_share(url: str, outdir: str, progress_cb=None,
                    playlist_cap: Optional[int] = None,
-                   selection: Any = None) -> Tuple[bool, str]:
+                   selection: Any = None, ledger=None,
+                   force: bool = False,
+                   report: Optional[Dict[str, Any]] = None
+                   ) -> Tuple[bool, str]:
     """Download the files in a cinestreamxzsh share link.
 
     Folders are recursed depth-first; ``playlist_cap`` bounds the
@@ -636,6 +639,12 @@ def download_share(url: str, outdir: str, progress_cb=None,
     With ``selection`` (the picker), exactly the selected
     folders/files download and the cap/file_id in the link do not
     apply.
+
+    ``ledger`` (the already-downloaded memory) skips files already
+    in Drive unless ``force``; ``report``, when given, is filled
+    with ``files`` (downloaded: name/path/size/source_key) and
+    ``skipped`` lists so the caller can record uploads and tell the
+    user exactly what was skipped.
     """
     link = parse_link(url)
     if not link["link_id"]:
@@ -684,7 +693,11 @@ def download_share(url: str, outdir: str, progress_cb=None,
     downloaded_all = 0
     started = time.monotonic()
     names: List[str] = []
+    skipped: List[Dict[str, Any]] = []
     used_names = set()
+    if report is not None:
+        report.setdefault("files", [])
+        report.setdefault("skipped", [])
 
     for entry in entries:
         file_id = str(entry.get("id") or "")
@@ -705,11 +718,35 @@ def download_share(url: str, outdir: str, progress_cb=None,
         used_names.add(name)
         dest = os.path.join(outdir, name)
         expected = int(meta.get("size") or 0)
+        source_key = f"cinestreamxzsh:{link['link_id']}:{file_id}"
+        if ledger is not None and not force:
+            original = _safe_name(meta.get("display_name") or "", file_id)
+            known = ledger.lookup(source_key=source_key, name=name,
+                                  size=expected or None)
+            if known is None and original != name:
+                known = ledger.lookup(name=original,
+                                      size=expected or None)
+            if known is not None:
+                skipped.append({"name": name, "size": expected,
+                                "source_key": source_key})
+                if report is not None:
+                    report["skipped"].append(skipped[-1])
+                downloaded_all += expected
+                if progress_cb:
+                    progress_cb(
+                        (downloaded_all * 100.0 / total) if total else 100.0,
+                        f"{len(names) + len(skipped)}/{len(entries)} file(s)",
+                        None, downloaded_all, total or downloaded_all)
+                continue
         if expected and os.path.isfile(dest) \
                 and os.path.getsize(dest) == expected:
             # Already downloaded (e.g. re-run with a higher cap).
             downloaded_all += expected
             names.append(name)
+            if report is not None:
+                report["files"].append(
+                    {"name": name, "path": dest, "size": expected,
+                     "source_key": source_key})
             if progress_cb:
                 progress_cb(
                     (downloaded_all * 100.0 / total) if total else 100.0,
@@ -782,6 +819,10 @@ def download_share(url: str, outdir: str, progress_cb=None,
                            "incomplete transfer (size mismatch)")
         downloaded_all += downloaded
         names.append(name)
+        if report is not None:
+            report["files"].append(
+                {"name": name, "path": dest, "size": downloaded,
+                 "source_key": source_key})
         if progress_cb:
             progress_cb(
                 (downloaded_all * 100.0 / total) if total else 100.0,
@@ -796,9 +837,15 @@ def download_share(url: str, outdir: str, progress_cb=None,
                     downloaded_all, total or downloaded_all)
     note = (f" (playlist cap {cap} reached — share has more)"
             if truncated else "")
+    skip_note = (f" · {len(skipped)} skipped — already in Drive"
+                 if skipped else "")
+    if not names and skipped:
+        return True, (f"{len(skipped)} skipped — already in Drive "
+                      "(nothing new to download)")
     if len(names) == 1:
-        return True, f"downloaded {names[0]}{note}"
-    return True, f"downloaded {len(names)} files: {', '.join(names)}{note}"
+        return True, f"downloaded {names[0]}{note}{skip_note}"
+    return True, (f"downloaded {len(names)} files: "
+                  f"{', '.join(names)}{note}{skip_note}")
 
 
 class CinestreamxzshExtractor(BaseExtractor):
@@ -863,4 +910,7 @@ class CinestreamxzshExtractor(BaseExtractor):
                  cookies_path=None, **kwargs):
         return download_share(url, outdir, kwargs.get("progress_cb"),
                               playlist_cap=kwargs.get("playlist_cap"),
-                              selection=kwargs.get("selection"))
+                              selection=kwargs.get("selection"),
+                              ledger=kwargs.get("ledger"),
+                              force=bool(kwargs.get("force")),
+                              report=kwargs.get("report"))

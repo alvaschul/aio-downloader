@@ -327,11 +327,16 @@ def upload_completed_files(paths, uploader=None, folder=None, account=None):
         try:
             ok, result = uploader(str(target))
             if ok:
+                try:
+                    size = target.stat().st_size
+                except OSError:
+                    size = None
                 uploaded.append({
                     "id": result.get("id"),
                     "name": result.get("name") or target.name,
                     "link": result.get("webViewLink"),
                     "path": str(target),
+                    "size": size,
                 })
             else:
                 errors.append(f"{target.name}: {str(result)[:120]}")
