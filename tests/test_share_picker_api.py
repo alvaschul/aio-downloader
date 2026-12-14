@@ -1,15 +1,9 @@
-"""API tests for the cinestreamxzsh share picker.
-
-Covers /api/share/list and selection-carrying /api/download jobs
-(stored on the job, passed to the extractor, preserved on retry).
-The share API and the extractor download are faked; no network.
-"""
 import json
 import os
 import unittest
 from unittest.mock import patch
 
-import test_parallel_queue as harness  # noqa: F401  (sets env, imports server)
+import test_parallel_queue as harness
 from test_parallel_queue import _STATE, wait_for
 
 import video_server
@@ -104,7 +98,6 @@ class SharePickerApiTests(unittest.TestCase):
         self.assertEqual(job["selection"], SELECTION)
         self.assertEqual(self.download_calls, [(SHARE_URL, SELECTION)])
 
-        # Retry re-runs the same selection, not the whole share.
         resp = self.client.post(f"/api/retry/{job_id}")
         self.assertEqual(resp.status_code, 200)
         new_id = resp.get_json()["new_job_id"]
@@ -114,17 +107,14 @@ class SharePickerApiTests(unittest.TestCase):
         self.assertEqual(self.download_calls[-1], (SHARE_URL, SELECTION))
 
     def test_download_selection_validation(self):
-        # Malformed JSON selection.
         resp = self.client.post("/api/download", data={
             "url": SHARE_URL, "selection": "{nope"})
         self.assertEqual(resp.status_code, 400)
-        # Invalid id inside an otherwise well-formed selection.
         resp = self.client.post("/api/download", data={
             "url": SHARE_URL,
             "selection": json.dumps({"dirs": [{"id": "bad id!"}]}),
         })
         self.assertEqual(resp.status_code, 400)
-        # Selection on a non-cinestreamxzsh link is refused, not ignored.
         resp = self.client.post("/api/download", data={
             "url": "https://www.youtube.com/watch?v=abc",
             "selection": json.dumps(SELECTION),

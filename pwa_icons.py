@@ -1,10 +1,3 @@
-"""PWA icons, base64-embedded.
-
-The repo push path used for this project is UTF-8-only, so the
-PNG icons ship as base64 text and are decoded at serve time.
-Generated from the TE-style artwork: aluminum panel, safety-orange
-download key, black triangle + tray, AIO silkscreen.
-"""
 import base64
 
 ICONS = {

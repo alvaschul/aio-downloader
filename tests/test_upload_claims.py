@@ -1,20 +1,3 @@
-"""CLAIMED_FILES lifecycle tests for maybe_upload.
-
-Regression: a job's upload pass claimed its output paths in CLAIMED_FILES
-but never released them, so a LATER job producing the same output path
-(the detik-family extractors name output by video id) had every candidate
-already "claimed" and its upload pass returned silently — no upload, no
-gdrive_error, no log line. The file simply never reached Drive.
-
-Claims must span only a single upload pass: released when the pass ends
-(success, error, or exception), still respected while a pass is in
-flight, and a fully-claimed skip must be logged and noted on the job.
-
-The Drive layer is faked: video_server._gdrive_mod.upload_completed_files
-is replaced with a recorder. All server state lives in a temp
-AIO_DOWNLOADER_DIR set BEFORE video_server is imported, since the server
-binds its tools dir at import time.
-"""
 import os
 import tempfile
 import unittest
@@ -24,12 +7,10 @@ _STATE = tempfile.mkdtemp(prefix="aio-claims-")
 os.environ["AIO_DOWNLOADER_DIR"] = _STATE
 os.environ.pop("GDRIVE_FOLDER_ID", None)
 
-import video_server  # noqa: E402
+import video_server
 
 
 class FakeUploads:
-    """Stands in for _gdrive_mod.upload_completed_files: records each
-    call's paths and reports one successful upload per path."""
 
     def __init__(self):
         self.calls = []
@@ -80,7 +61,6 @@ class UploadClaimTests(unittest.TestCase):
                 "url": "https://example.invalid/watch/1",
                 "outdir": str(self.outdir),
                 "started_at": None,
-                # empty snapshot: every media file present counts as new
                 "before_files": {},
             }
 
@@ -90,11 +70,8 @@ class UploadClaimTests(unittest.TestCase):
         video_server.maybe_upload("job-1")
         self.assertEqual(self.fake.calls, [[str(fp)]])
         self.assertIn("gdrive", video_server.JOBS["job-1"])
-        # the claim must not outlive the pass that took it
         self.assertNotIn(str(fp), video_server.CLAIMED_FILES)
 
-        # A second job produces the SAME output path (extractor files are
-        # named by video id) — it must get its own upload pass.
         self._make_job("job-2")
         video_server.maybe_upload("job-2")
         self.assertEqual(self.fake.calls, [[str(fp)], [str(fp)]])
@@ -107,14 +84,12 @@ class UploadClaimTests(unittest.TestCase):
         fp = self._write_media()
         key = str(fp)
         with video_server.JOBS_LOCK:
-            video_server.CLAIMED_FILES.add(key)  # another pass in flight
+            video_server.CLAIMED_FILES.add(key)
         self._make_job("job-x")
         with self.assertLogs(video_server.logger, level="WARNING") as logs:
             video_server.maybe_upload("job-x")
-        # no double upload, and the other pass's claim is left alone
         self.assertEqual(self.fake.calls, [])
         self.assertIn(key, video_server.CLAIMED_FILES)
-        # but the skip is visible: a log line AND a note on the job
         self.assertTrue(any("skipped" in line for line in logs.output))
         job = video_server.JOBS["job-x"]
         self.assertIn("gdrive_note", job)

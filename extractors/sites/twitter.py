@@ -1,7 +1,3 @@
-"""
-Twitter/X video extractor.
-"""
-
 from typing import Dict, Optional, Any
 import re
 
@@ -9,10 +5,7 @@ from ..base import BaseExtractor, ExtractorInfo
 
 
 class TwitterExtractor(BaseExtractor):
-    """
-    Extractor for Twitter/X videos.
-    """
-    
+
     info = ExtractorInfo(
         name="twitter",
         domains=["twitter.com", "x.com", "www.twitter.com", "www.x.com"],
@@ -20,15 +13,11 @@ class TwitterExtractor(BaseExtractor):
         supports_playlists=False,
         description="Twitter/X video extractor"
     )
-    
+
     def can_extract(self, url: str) -> bool:
-        """Check if URL is a Twitter/X video URL."""
         return self.validate_url(url) and bool(re.search(r'/status/\d+', url))
-    
+
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        """
-        Extract Twitter/X video information.
-        """
         try:
             import yt_dlp
         except ImportError:
@@ -36,20 +25,20 @@ class TwitterExtractor(BaseExtractor):
                 "error": "yt-dlp not installed",
                 "formats": []
             }
-        
+
         try:
             ydl_opts = {
                 "skip_download": True,
                 "quiet": True,
                 "no_warnings": True,
             }
-            
+
             if cookies_path:
                 ydl_opts["cookiefile"] = cookies_path
-            
+
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-            
+
             return {
                 "title": info.get("title", "Twitter Video"),
                 "description": info.get("description", ""),
@@ -58,9 +47,8 @@ class TwitterExtractor(BaseExtractor):
             }
         except Exception as e:
             return {"error": str(e), "formats": []}
-    
+
     def _normalize_formats(self, formats: list) -> list:
-        """Normalize format information."""
         normalized = []
         for fmt in formats:
             normalized.append({
@@ -70,7 +58,6 @@ class TwitterExtractor(BaseExtractor):
                 "bitrate": fmt.get("tbr"),
             })
         return normalized
-    
+
     def get_default_format(self) -> str:
-        """Twitter default: best quality."""
         return "best"

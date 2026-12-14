@@ -1,20 +1,3 @@
-"""Browser impersonation (curl_cffi) wiring for yt-dlp downloads.
-
-Cloudflare's anti-bot 403 keys on the TLS fingerprint; yt-dlp's fix
-is --impersonate. These tests pin the contract:
-
-- the shared helper yields the Chrome target when curl_cffi is
-  available and degrades to nothing (never an exception) when it is
-  not, so a missing library can never crash a job;
-- the option actually reaches the yt-dlp invocation in the server's
-  shared subprocess args (which the generic extractor's downloads and
-  both main legs use) and in the Instagram video leg's own command;
-- the generic extractor's Python-API options carry an
-  ImpersonateTarget object (a plain string raises in yt-dlp).
-
-The availability probe is patched at the helper module so the tests
-do not depend on whether curl_cffi happens to be installed locally.
-"""
 import os
 import tempfile
 import unittest
@@ -24,10 +7,10 @@ _STATE = tempfile.mkdtemp(prefix="aio-impersonate-")
 os.environ["AIO_DOWNLOADER_DIR"] = _STATE
 os.environ.pop("GDRIVE_FOLDER_ID", None)
 
-import video_server  # noqa: E402
-from extractors import impersonation  # noqa: E402
-from extractors.sites.generic import GenericExtractor  # noqa: E402
-from extractors.sites.instagram import InstagramExtractor  # noqa: E402
+import video_server
+from extractors import impersonation
+from extractors.sites.generic import GenericExtractor
+from extractors.sites.instagram import InstagramExtractor
 
 REEL_URL = "https://www.instagram.com/reel/C8example/"
 
@@ -54,8 +37,6 @@ class HelperTests(unittest.TestCase):
     def test_api_target_is_impersonate_target_object(self):
         with available(True):
             target = impersonation.api_target()
-        # curl_cffi + yt-dlp are hard requirements of the app, so the
-        # target must resolve; a string here would crash YoutubeDL.
         self.assertIsNotNone(target)
         self.assertEqual(str(target), "chrome")
 
@@ -71,7 +52,6 @@ class ServerArgsTests(unittest.TestCase):
         with available(False):
             args = video_server._ytdlp_common_args()
         self.assertNotIn("--impersonate", args)
-        # The rest of the robustness contract is untouched.
         self.assertIn("--continue", args)
         self.assertIn("--retries", args)
 

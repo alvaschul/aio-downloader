@@ -1,11 +1,10 @@
-"""YouTube playlist picker tests: listing + selected-entries download."""
 import json
 import os
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import test_parallel_queue as harness  # noqa: F401
+import test_parallel_queue as harness
 from test_parallel_queue import _STATE, job_status, wait_for
 
 import download_ledger as ledger
@@ -89,7 +88,6 @@ class PlaylistPickerTests(unittest.TestCase):
         job_id = resp.get_json()["job_id"]
         self.assertTrue(wait_for(lambda: job_status(job_id) == "done",
                                  timeout=10))
-        # Only the not-in-Drive entry actually downloaded.
         self.assertEqual(self.downloaded_urls,
                          ["https://www.youtube.com/watch?v=bbbbbbbbbbb"])
         with video_server.JOBS_LOCK:

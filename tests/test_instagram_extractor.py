@@ -9,7 +9,6 @@ from extractors.sites.instagram import InstagramExtractor
 PHOTO_URL = "https://www.instagram.com/p/DgpBSOnSy0J/"
 REEL_URL = "https://www.instagram.com/reel/C8example/"
 NO_VIDEO_LINE = "ERROR: [Instagram] DgpBSOnSy0J: There is no video in this post"
-# The other phrasing yt-dlp uses for photo posts (seen live 2026-12-07).
 NO_VIDEO_FORMATS_LINE = (
     "ERROR: [Instagram] DgpBSOnSy0J: No video formats found!; "
     "please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q=")
@@ -18,11 +17,6 @@ NO_VIDEO_FORMATS_MIXED_CASE_LINE = (
 
 
 def make_runner(ytdlp_result, gallery_result=None, gallery_files=()):
-    """Fake _run_streaming: dispatches on the command's executable and
-    replays canned (rc, lines, timed_out) results. The gallery-dl fake
-    also materialises gallery_files under the -d directory (paths may be
-    nested, like gallery-dl's category dirs) and feeds line_cb so the
-    file-count progress path runs."""
     calls = []
 
     def _fake(command, timeout=900, line_cb=None):
@@ -37,7 +31,7 @@ def make_runner(ytdlp_result, gallery_result=None, gallery_files=()):
                     path = os.path.join(outdir, rel)
                     os.makedirs(os.path.dirname(path), exist_ok=True)
                     with open(path, "wb") as fh:
-                        fh.write(b"\xff\xd8\xff")  # jpeg magic, content irrelevant
+                        fh.write(b"\xff\xd8\xff")
                     if line_cb:
                         line_cb(f"/{rel}")
         for line in lines:
@@ -106,7 +100,6 @@ class InstagramRoutingTests(unittest.TestCase):
         self.assertIn("3 photo(s) via gallery-dl", msg)
         self.assertEqual(len(runner.calls), 2)
         self.assertEqual(runner.calls[1][0], "/fake/gallery-dl")
-        # carousel files flattened into outdir for the upload pass
         self.assertEqual(sorted(os.listdir(self.outdir)),
                          ["01.jpg", "02.jpg", "03.jpg"])
 
@@ -195,8 +188,6 @@ class InstagramRoutingTests(unittest.TestCase):
             raise InterruptedError("cancelled")
 
         def _runner(command, timeout=900, line_cb=None):
-            # the real _run_streaming lets line_cb's InterruptedError
-            # propagate after killing the child
             line_cb("[download]  10.0% of   10.00MiB at    1.00MiB/s")
             return 0, [], False
 

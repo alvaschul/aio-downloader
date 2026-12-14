@@ -1,8 +1,7 @@
-"""PWA tests: manifest + share target, service worker, icons."""
 import json
 import unittest
 
-import test_parallel_queue as harness  # noqa: F401  (sets env, imports server)
+import test_parallel_queue as harness
 import video_server
 
 

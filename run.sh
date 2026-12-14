@@ -1,14 +1,9 @@
 #!/usr/bin/env bash
 set -uo pipefail
-# Tools dir: explicit override, else this script's own directory (the
-# checkout), else the historical ~/aio-downloader.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TOOLS_DIR="${AIO_DOWNLOADER_DIR:-$SCRIPT_DIR}"
 PIDFILE="${TOOLS_DIR}/.pids"
 ARIA2_LOG="${TOOLS_DIR}/aria2.log"
-# Download dir per platform: explicit override wins; Termux uses the
-# Android shared Download folder when storage access was granted; Linux
-# uses ~/Downloads when it exists; otherwise the tools dir.
 if [ -n "${VIDEO_OUTPUT_DIR:-}" ]; then
   DOWNLOAD_DIR="${VIDEO_OUTPUT_DIR}"
 elif [ -d "${HOME}/storage/shared" ]; then

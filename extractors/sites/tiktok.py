@@ -1,15 +1,3 @@
-"""
-TikTok extractor.
-
-Handles TikTok videos, photo slideshows, and short links (vt.tiktok.com),
-which redirect to the full tiktok.com URL. yt-dlp's built-in TikTok
-extractor resolves all of these, so we shell out to the yt-dlp binary
-with a socket timeout (the server runs yt-dlp as a subprocess, not via
-import). The previous version had no download() method and can_extract()
-rejected anything without /video/<id>, so short/photo links fell through
-to the generic extractor and failed with "Unsupported URL".
-"""
-
 import re
 import subprocess
 from typing import Dict, Optional, Any, Tuple
@@ -19,9 +7,6 @@ from ..base import BaseExtractor, ExtractorInfo
 
 
 class TikTokExtractor(BaseExtractor):
-    """
-    Extractor for TikTok videos, photo slideshows, and short links.
-    """
 
     info = ExtractorInfo(
         name="tiktok",
@@ -35,7 +20,6 @@ class TikTokExtractor(BaseExtractor):
     )
 
     def can_extract(self, url: str) -> bool:
-        """Accept any TikTok URL: videos, photos, short/vm links."""
         u = url.lower()
         for domain in self.info.domains:
             if domain in u:
@@ -43,11 +27,8 @@ class TikTokExtractor(BaseExtractor):
         return False
 
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        """
-        Extract TikTok video information via yt-dlp (import-free probe).
-        """
         try:
-            import yt_dlp  # noqa: F401  (best-effort; download() is subprocess-based)
+            import yt_dlp
         except ImportError:
             pass
 
@@ -93,7 +74,6 @@ class TikTokExtractor(BaseExtractor):
         return "best"
 
     def _parse_progress(self, line):
-        """Parse a yt-dlp progress line into (percent|None, speed|None)."""
         m = re.search(r"[\[]?\s*([\d.]+)\s*%[\]]?", line)
         pct = float(m.group(1)) if m else None
         speed = None
@@ -103,7 +83,6 @@ class TikTokExtractor(BaseExtractor):
         return pct, speed
 
     def _resolve_url(self, url: str) -> str:
-        """Follow redirects to get the canonical tiktok.com URL."""
         import urllib.request
         try:
             req = urllib.request.Request(
@@ -120,20 +99,8 @@ class TikTokExtractor(BaseExtractor):
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies_path: Optional[str] = None,
                  progress_cb=None, **kwargs) -> Tuple[bool, str]:
-        """
-        Download a TikTok video or photo post.
-
-        - Video / short links: delegate to the yt-dlp binary (subprocess).
-        - Photo posts (/photo/...): yt-dlp's TikTok extractor cannot handle
-          them, so we scrape the image URLs from the page's
-          UNIVERSAL_DATA_FOR_REHYDRATION JSON and download each image.
-
-        Returns (success: bool, message: str).
-        """
         import os
-        # Resolve short links to the canonical URL so /photo/ detection works.
         resolved = self._resolve_url(url)
-        # TikTok photo posts are not supported by yt-dlp -> handle directly.
         if "/photo/" in resolved or "/photo?" in resolved:
             return self._download_photos(resolved, outdir, cookies_path, progress_cb)
 
@@ -162,7 +129,6 @@ class TikTokExtractor(BaseExtractor):
                     err_line = line
             proc.wait(timeout=600)
             if proc.returncode != 0:
-                # yt-dlp can't do TikTok photos either -> try the scraper.
                 if "Unsupported URL" in (err_line or "") and "/photo/" in (resolved or url):
                     return self._download_photos(resolved or url, outdir, cookies_path, progress_cb)
                 return False, f"yt-dlp failed: {(err_line or 'see logs')[:200]}"
@@ -175,7 +141,6 @@ class TikTokExtractor(BaseExtractor):
             return False, f"yt-dlp failed: {e}"
 
     def _download_photos(self, url: str, outdir: str, cookies_path, progress_cb) -> Tuple[bool, str]:
-        """Scrape + download images from a TikTok photo post."""
         import os
         import json
         import urllib.request
@@ -194,7 +159,6 @@ class TikTokExtractor(BaseExtractor):
         except Exception as e:
             return False, f"Could not load TikTok photo page: {e}"
 
-        # Find the UNIVERSAL_DATA JSON blob (application/json script tag).
         m = re.search(r'UNIVERSAL_DATA_FOR_REHYDRATION[^>]*>\s*(\{.*?\})\s*</script>', html, re.S)
         if not m:
             return False, "Could not find TikTok page data (login wall or blocked region)"

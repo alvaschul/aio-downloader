@@ -1,9 +1,4 @@
 #!/usr/bin/env python3
-"""Probe streamrizz.com embed flow to find the real video URL.
-Step 1: GET /d/<id> -> extract iframeId + embedToken
-Step 2: GET /ip129jk?id=..&t=.. -> look for mp4/m3u8/src
-Only prints discovered URLs; does NOT download the video.
-"""
 import sys, re, json
 import urllib.request
 
@@ -26,14 +21,11 @@ def main(url):
     token = m_tok.group(1)
     print(f"STEP1 OK: iframeId={iframe_id} token_len={len(token)}")
 
-    # Step 2: fetch the iframe player source
     player_url = f"https://streamrizz.com/ip129jk?id={iframe_id}&t={token}"
     print(f"STEP2 GET {player_url}")
     phtml, _ = get(player_url)
 
-    # Find any media URLs
     media = set(re.findall(r"https?://[^\"'\\ ]+\.(?:mp4|m3u8|ts)(?:\?[^\"'\\ ]*)?", phtml))
-    # Also look for src= or file: inside json/player config
     srcs = re.findall(r"(?:src|file|source)\s*[:=]\s*\"(https?://[^\"]+)\"", phtml)
     data_urls = re.findall(r"\"(https?://[^\"]+\.(?:mp4|m3u8))\"", phtml)
 

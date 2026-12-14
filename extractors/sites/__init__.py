@@ -1,8 +1,3 @@
-"""
-Built-in site extractors.
-Automatically registered when imported.
-"""
-
 from .youtube import YouTubeExtractor
 from .instagram import InstagramExtractor
 from .tiktok import TikTokExtractor
@@ -22,7 +17,6 @@ from .cinestreamxzsh import CinestreamxzshExtractor
 
 from ..registry import ExtractorRegistry
 
-# Auto-register all built-in extractors
 ExtractorRegistry.register("youtube", YouTubeExtractor)
 ExtractorRegistry.register("instagram", InstagramExtractor)
 ExtractorRegistry.register("tiktok", TikTokExtractor)

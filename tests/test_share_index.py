@@ -1,4 +1,3 @@
-"""Catalog index tests: build/resume/search with a fake share listing."""
 import os
 import shutil
 import tempfile
@@ -76,7 +75,6 @@ class ShareIndexTests(unittest.TestCase):
         result = share_index.build("link1", flaky, delay=0)
         self.assertEqual(result["state"], "ready")
         self.assertEqual(result["files"], 5)
-        # Resume does not re-list the root or finished folders.
         self.assertNotIn("", self.calls)
         self.assertNotIn("dir-00002", self.calls)
 

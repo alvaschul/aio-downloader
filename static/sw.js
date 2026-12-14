@@ -1,14 +1,3 @@
-/* AIO Downloader service worker.
-   - Makes the app installable (PWA) so Android offers it as a
-     share target: Share -> AIO Downloader lands on /?text=...&url=...
-     and the page pre-fills the link.
-   - Navigation is network-first (the UI must never go stale);
-     the cache is only an offline fallback for the shell.
-   - Job-done notifications: the page polls /api/jobs and asks this
-     worker (postMessage) to show a notification, which works while
-     the app is backgrounded. It cannot wake a fully closed app —
-     that would need a push server; the webhook setting covers it.
-*/
 const CACHE = 'aio-shell-v1';
 const SHELL = ['/', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png'];
 
@@ -32,7 +21,7 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== self.location.origin) return;
-  if (url.pathname.startsWith('/api/')) return; // live data: network only
+  if (url.pathname.startsWith('/api/')) return;
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req).catch(() => caches.match('/'))

@@ -1,13 +1,3 @@
-"""Kpopping.com extractor plugin.
-
-Kpopping /kpics/ pages are Next.js photo-album galleries (no video).
-yt-dlp reports "Unsupported URL" because there is nothing for its generic
-extractor to grab. The album image list is embedded server-side in the RSC
-flight payload (`self.__next_f.push`), pointing at a public Cloudflare R2
-bucket (`pub-*.r2.dev`). This plugin scrapes the `albumImages` entries
-(src + sortOrder) and downloads each full-resolution image with curl,
-numbering files by sortOrder so the gallery order is preserved.
-"""
 import os
 import re
 import html as htmllib
@@ -24,8 +14,6 @@ UA = (
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
 
-# albumImages entries look like (inside the escaped RSC payload):
-#   \"src\":\"https://pub-<id>.r2.dev/kpics/<...>.jpg\",\"sortOrder\":N
 _PAIR_RE = re.compile(
     r'src\\?"\s*:\s*\\?"(https://pub-[a-z0-9]+\.r2\.dev/kpics/[^"\\\s]+?)\\?'
     r'"\s*,\s*\\?"sortOrder\\?"\s*:\s*(\d+)'
@@ -39,7 +27,6 @@ def _fetch_html(url: str) -> str:
 
 
 def resolve_album(url: str):
-    """Return [(direct_image_url, sortOrder), ...] sorted by sortOrder."""
     html = _fetch_html(url)
     pairs = _PAIR_RE.findall(html)
     seen = {}
@@ -85,7 +72,6 @@ class KpoppingExtractor(BaseExtractor):
 
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies=None, progress_cb=None, **kwargs):
-        """Download every album image into outdir/<slug>-<sortOrder>.<ext> via curl."""
         try:
             album = resolve_album(url)
             if not album:

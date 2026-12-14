@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# AIO Downloader installer — works on Termux (Android) and Debian/Ubuntu Linux.
 set -euo pipefail
 
-# The checkout this installer lives in is what gets installed; override the
-# tools dir with AIO_DOWNLOADER_DIR if you keep state somewhere else.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TOOLS_DIR="${AIO_DOWNLOADER_DIR:-$SCRIPT_DIR}"
 
-# --- Platform detection ---------------------------------------------------
 IS_TERMUX=0
 if [ -n "${TERMUX_VERSION:-}" ] || [ -d /data/data/com.termux/files/usr ]; then
   IS_TERMUX=1
@@ -27,7 +23,6 @@ echo "Tools directory: $TOOLS_DIR"
 mkdir -p "$TOOLS_DIR"
 cd "$TOOLS_DIR"
 
-# Write minimal requirements if missing
 if [ ! -f requirements.txt ]; then
 cat > requirements.txt <<'PYREQ'
 Flask>=2.0
@@ -55,7 +50,6 @@ if [ "$IS_TERMUX" = 1 ]; then
   python3 -m pip install --upgrade pip setuptools wheel
   python3 -m pip install -r requirements.txt
 else
-  # --- Debian/Ubuntu Linux ---
   if ! command -v apt-get >/dev/null 2>&1; then
     echo "This Linux installer supports Debian/Ubuntu (apt) only." >&2
     echo "Install python3 (+venv), ffmpeg, aria2, git and nodejs with your" >&2
@@ -73,7 +67,6 @@ else
     $SUDO apt-get install -y python3 python3-venv python3-pip ffmpeg aria2 git nodejs
   else
     echo "System packages already present: python3, ffmpeg, aria2, git"
-    # venv support is a separate package on Debian/Ubuntu; make sure it exists.
     if ! python3 -c 'import venv' >/dev/null 2>&1; then
       echo "Installing python3-venv..."
       $SUDO apt-get update

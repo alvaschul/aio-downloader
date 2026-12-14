@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Start aria2c with RPC enabled. Adjust RPC port, dir, and concurrency as needed.
-# Download dir: $VIDEO_OUTPUT_DIR, else Termux shared Download (when storage
-# access exists), else ~/Downloads, else <tools dir>/downloads.
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 TOOLS_DIR="${AIO_DOWNLOADER_DIR:-$SCRIPT_DIR}"
 if [ -n "${VIDEO_OUTPUT_DIR:-}" ]; then

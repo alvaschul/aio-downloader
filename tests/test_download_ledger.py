@@ -1,10 +1,3 @@
-"""Already-downloaded ledger tests.
-
-Covers record/lookup identities (source_key, name+size, backfilled
-name-only), backfill from job history, and the cinestreamxzsh
-download skip + force behaviour. No network: the share API and CDN
-are faked like in test_cinestreamxzsh_extractor.
-"""
 import json
 import os
 import shutil
@@ -48,7 +41,6 @@ class LedgerTests(unittest.TestCase):
         self.assertIsNone(ledger.lookup(name="b.mp4", size=43))
 
     def test_backfilled_name_only_row_matches(self):
-        # Pre-ledger jobs did not record sizes.
         ledger.record(name="old.mp4", size=None, drive_id="d3")
         row = ledger.lookup(name="old.mp4", size=12345)
         self.assertEqual(row["drive_id"], "d3")
@@ -84,7 +76,6 @@ class LedgerTests(unittest.TestCase):
         self.assertIsNotNone(ledger.lookup(name="two.mp4", size=999))
         self.assertIsNone(ledger.lookup(name="failed.mp4", size=1))
         self.assertIsNotNone(ledger.lookup(name="single.mp4", size=7))
-        # Idempotent: a second backfill does not duplicate rows.
         ledger.backfill_from_jobs(jobs)
         self.assertEqual(ledger.count(), 3)
 

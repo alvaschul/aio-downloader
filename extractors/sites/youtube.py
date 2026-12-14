@@ -1,7 +1,3 @@
-"""
-YouTube video extractor.
-"""
-
 from typing import Dict, Optional, Any
 import re
 
@@ -9,11 +5,7 @@ from ..base import BaseExtractor, ExtractorInfo
 
 
 class YouTubeExtractor(BaseExtractor):
-    """
-    Extractor for YouTube videos.
-    Supports single videos, playlists, and live streams.
-    """
-    
+
     info = ExtractorInfo(
         name="youtube",
         domains=["youtube.com", "youtu.be", "m.youtube.com"],
@@ -21,16 +13,11 @@ class YouTubeExtractor(BaseExtractor):
         supports_live=True,
         description="YouTube video and playlist extractor"
     )
-    
+
     def can_extract(self, url: str) -> bool:
-        """Check if URL is a YouTube URL."""
         return self.validate_url(url) and self._extract_video_id(url) is not None
-    
+
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        """
-        Extract YouTube video information.
-        Uses yt-dlp as the underlying extractor.
-        """
         try:
             import yt_dlp
         except ImportError:
@@ -38,24 +25,24 @@ class YouTubeExtractor(BaseExtractor):
                 "error": "yt-dlp not installed",
                 "formats": []
             }
-        
+
         video_id = self._extract_video_id(url)
         if not video_id:
             return {"error": "Could not extract video ID", "formats": []}
-        
+
         try:
             ydl_opts = {
                 "skip_download": True,
                 "quiet": True,
                 "no_warnings": True,
             }
-            
+
             if cookies_path:
                 ydl_opts["cookiefile"] = cookies_path
-            
+
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=False)
-            
+
             return {
                 "title": info.get("title", "Unknown"),
                 "description": info.get("description", ""),
@@ -67,24 +54,22 @@ class YouTubeExtractor(BaseExtractor):
             }
         except Exception as e:
             return {"error": str(e), "formats": []}
-    
+
     def _extract_video_id(self, url: str) -> Optional[str]:
-        """Extract YouTube video ID from URL."""
         patterns = [
             r'youtube\.com/watch\?v=([\w-]{11})',
             r'youtu\.be/([\w-]{11})',
             r'youtube\.com/shorts/([\w-]{11})',
         ]
-        
+
         for pattern in patterns:
             match = re.search(pattern, url)
             if match:
                 return match.group(1)
-        
+
         return None
-    
+
     def _normalize_formats(self, formats: list) -> list:
-        """Normalize format information."""
         normalized = []
         for fmt in formats:
             normalized.append({
@@ -98,7 +83,6 @@ class YouTubeExtractor(BaseExtractor):
                 "filesize": fmt.get("filesize"),
             })
         return normalized
-    
+
     def get_default_format(self) -> str:
-        """YouTube default: best quality with audio."""
         return "bestvideo+bestaudio/best"

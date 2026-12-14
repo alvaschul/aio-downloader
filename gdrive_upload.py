@@ -1,42 +1,3 @@
-"""Google Drive upload for AIO Downloader.
-
-Uploads finished downloads into a Google Drive folder chosen by THIS
-machine's local settings (see drive_settings.py): which locally-added
-account to upload as, and which folder uploads go to. There is no bundled
-or default account — a fresh clone has zero credentials, and every install
-signs in with its own Google account on its own machine. Tokens live only
-in the state dir (gitignored), never in the repo.
-
-Configuration, in the order uploads resolve it:
-
-    account   --account flag / per-job override
-              > settings.json "drive_account"
-              > the machine's only local account (auto)
-              Accounts are named token files in <state dir>/gdrive-accounts/,
-              plus a token already on this machine at the historical path
-              (<state dir>/.runtime/google_token.json, or $GOOGLE_TOKEN_PATH)
-              which is offered as the account named "local".
-    folder    --folder flag / per-job override
-              > settings.json "drive_folder" (a folder NAME — found or
-                created in the active account — or a folder ID, validated)
-              > $GDRIVE_FOLDER_ID (legacy, treated as an ID)
-    GDRIVE_CLIENT_SECRET - path to the OAuth client-secret JSON
-                         (default: <tools dir>/.runtime/client_secret.json)
-    GDRIVE_RESUMABLE   - "1" to use resumable (chunked) uploads instead of
-                         the default simple upload (see upload_file)
-
-CLI:
-    gdrive_upload.py upload [--folder F] [--account A] FILE... | --dir DIR
-    gdrive_upload.py accounts            list accounts on this machine
-    gdrive_upload.py add-account NAME    sign in and save a new account
-    gdrive_upload.py set-account NAME    choose the active account
-    gdrive_upload.py set-folder VALUE    set default folder ('' clears)
-    gdrive_upload.py settings            show effective settings
-
-Idempotent: skips files already present in the target folder — but only
-when the remote size matches the local size. Every upload is verified:
-the size Drive reports afterwards must equal the local file size.
-"""
 import os
 import re
 import sys
@@ -51,7 +12,6 @@ from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaFileUpload
 
-# Upload destination: configured via env, no hardcoded private IDs.
 DRIVE_FOLDER_ID = os.environ.get("GDRIVE_FOLDER_ID", "")
 TOOLS_DIR = Path(os.environ.get("AIO_DOWNLOADER_DIR", Path(__file__).resolve().parent))
 TOKEN_PATH = os.environ.get(
@@ -62,33 +22,22 @@ CLIENT_SECRET_PATH = os.environ.get(
 )
 OAUTH_PORT = int(os.environ.get("GDRIVE_OAUTH_PORT", "8765"))
 MAX_FILE_BYTES = int(os.environ.get("GDRIVE_MAX_FILE_SIZE_MB", "5120")) * 1024 * 1024
-# Simple upload is the default: resumable uploads were observed to hang in
-# next_chunk() on the original VPS. Opt in with GDRIVE_RESUMABLE=1 on hosts
-# where chunked uploads behave (e.g. a local Linux machine).
 RESUMABLE_UPLOAD = os.environ.get("GDRIVE_RESUMABLE", "").lower() in ("1", "true", "yes", "on")
 UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
 MEDIA_EXTENSIONS = frozenset(
     ".mp4 .mkv .webm .mov .avi .jpg .jpeg .png .webp .gif".split()
 )
 TEMP_SUFFIXES = frozenset((".part", ".tmp", ".ytdl", ".aria2", ".crdownload"))
-# Match the scopes the existing token was issued with (full drive scope).
 SCOPES = ["https://www.googleapis.com/auth/drive"]
 
 
 def resolve_account(account=None):
-    """Resolve the effective account name for an upload ('' if none)."""
     if account:
         return drive_settings.validate_account_name(account)
     return drive_settings.active_account_name()
 
 
 def get_service(account=None):
-    """Drive service for *account* (default: the effective local account).
-
-    Uses that account's token file; refreshes it when possible; otherwise
-    runs the same one-time loopback OAuth flow this module has always used
-    and saves the token back to the account's file.
-    """
     name = resolve_account(account)
     if not name:
         accounts = drive_settings.list_accounts()
@@ -116,8 +65,6 @@ def get_service(account=None):
                     f"Add the account with: gdrive_upload.py add-account {name}"
                 )
             flow = InstalledAppFlow.from_client_secrets_file(CLIENT_SECRET_PATH, SCOPES)
-            # A fixed loopback port makes one-time OAuth usable on a headless VPS
-            # through SSH forwarding: ssh -L 8765:127.0.0.1:8765 user@host.
             creds = flow.run_local_server(port=OAUTH_PORT, host="127.0.0.1")
         token_path.parent.mkdir(parents=True, exist_ok=True)
         token_path.touch(mode=0o600, exist_ok=True)
@@ -132,8 +79,6 @@ _folder_id_cache = {}
 
 
 def looks_like_folder_id(value):
-    """Heuristic: Drive folder IDs are long URL-safe tokens without spaces;
-    anything else (spaces, short, punctuation) is treated as a NAME."""
     return bool(_FOLDER_ID_RE.match((value or "").strip()))
 
 
@@ -179,13 +124,6 @@ def _find_or_create_folder(service, name):
 
 
 def resolve_folder_id(service, folder=None):
-    """Resolve the destination folder ID for an upload.
-
-    *folder* (per-upload override) wins over the settings default, which
-    wins over the legacy $GDRIVE_FOLDER_ID. A settings/override value is a
-    folder NAME (found or created in the active account) or a folder ID
-    (validated against Drive). Returns None when nothing is configured.
-    """
     value = folder if folder is not None else drive_settings.load_settings().get("drive_folder")
     value = (value or "").strip()
     if not value:
@@ -196,7 +134,6 @@ def resolve_folder_id(service, folder=None):
 
 
 def effective_destination(folder=None, account=None):
-    """Display-safe view of where uploads will go (no token material)."""
     settings = drive_settings.load_settings()
     name = resolve_account(account)
     value = folder if folder is not None else settings.get("drive_folder")
@@ -213,7 +150,6 @@ def effective_destination(folder=None, account=None):
 
 
 def list_folders(account=None):
-    """All (non-trashed) folders in the active account: [{id, name}]."""
     service = get_service(account=account)
     folders = []
     page_token = None
@@ -233,7 +169,6 @@ def list_folders(account=None):
 
 
 def create_folder(name, account=None):
-    """Create a folder by name (or return the existing one)."""
     name = (name or "").strip()
     if not name or len(name) > 256 or any(ord(c) < 32 for c in name):
         raise ValueError("invalid folder name")
@@ -248,10 +183,6 @@ def upload_file(service, path, folder_id=None):
     if size > MAX_FILE_BYTES:
         limit_mb = MAX_FILE_BYTES // (1024 * 1024)
         raise ValueError(f"file exceeds GDRIVE_MAX_FILE_SIZE_MB ({limit_mb} MB)")
-    # idempotent: skip if a file with this name already exists in the target
-    # folder — but only when it is really the same file (size match). A
-    # same-name file with a different size is a collision, not a duplicate:
-    # refuse rather than silently linking the wrong file.
     q = f"name = '{name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
     if folder_id:
         q += f" and '{folder_id}' in parents"
@@ -270,15 +201,10 @@ def upload_file(service, path, folder_id=None):
     meta = {"name": name}
     if folder_id:
         meta["parents"] = [folder_id]
-    # Simple upload by default (no resumable) — avoids the next_chunk() hang
-    # seen on the original VPS. Drive allows simple uploads up to 5GB; our
-    # files are well under that. GDRIVE_RESUMABLE=1 switches to chunked
-    # resumable uploads, which can resume an interrupted transfer.
     media = MediaFileUpload(path, resumable=RESUMABLE_UPLOAD, chunksize=UPLOAD_CHUNK_BYTES)
     r = service.files().create(
         body=meta, media_body=media, fields="id, name, webViewLink, size"
     ).execute()
-    # Verify: the size Drive stored must match the local file exactly.
     stored_size = r.get("size")
     if stored_size is not None and int(stored_size) != size:
         raise ValueError(
@@ -289,12 +215,6 @@ def upload_file(service, path, folder_id=None):
 
 
 def upload_to_nagato(path, folder=None, account=None):
-    """
-    Upload a single file to the configured Drive destination.
-    Account/folder resolve per drive_settings (explicit args win).
-    Returns (True, {id, name, webViewLink}) on success,
-            (False, error_string) on failure.
-    """
     try:
         service = get_service(account=account)
         folder_id = resolve_folder_id(service, folder)
@@ -310,13 +230,6 @@ def upload_to_nagato(path, folder=None, account=None):
 
 
 def iter_completed_media(paths):
-    """Yield unique, non-empty completed media files from *paths*.
-
-    Downloaders commonly leave sidecar/partial files beside the final asset.
-    Only regular files with a supported media extension are eligible. Duplicate
-    paths and names are collapsed so a batch cannot request the same asset
-    twice; Drive-side name matching remains the final idempotency check.
-    """
     seen_paths = set()
     seen_names = set()
     for raw_path in paths:
@@ -342,15 +255,8 @@ def iter_completed_media(paths):
 
 
 def upload_completed_files(paths, uploader=None, folder=None, account=None):
-    """Upload completed media paths, returning ``(uploaded, errors)``.
-
-    This is the shared post-download hook for CLI, custom extractors, and web
-    jobs. The uploader is injectable for tests and must return the same
-    ``(ok, result)`` pair as :func:`upload_to_nagato`. *folder* / *account*
-    are per-batch overrides forwarded to the default uploader.
-    """
     if uploader is None:
-        uploader = lambda p: upload_to_nagato(p, folder=folder, account=account)  # noqa: E731
+        uploader = lambda p: upload_to_nagato(p, folder=folder, account=account)
     uploaded = []
     errors = []
     for target in iter_completed_media(paths):
@@ -376,12 +282,6 @@ def upload_completed_files(paths, uploader=None, folder=None, account=None):
 
 
 def add_account(name):
-    """Sign in with a Google account and save its token under *name*.
-
-    Uses the exact OAuth step get_service() has always used (loopback
-    consent via the client secret at CLIENT_SECRET_PATH) — the token is
-    saved to gdrive-accounts/<name>.json on THIS machine only.
-    """
     name = drive_settings.validate_account_name(name)
     if name == drive_settings.LOCAL_ACCOUNT:
         raise ValueError(
@@ -477,7 +377,6 @@ def main():
             sys.exit(1)
         return
 
-    # Upload mode: `upload` subcommand, bare file list, or --dir (legacy).
     if args and args[0] == "upload":
         args = args[1:]
     folder = None

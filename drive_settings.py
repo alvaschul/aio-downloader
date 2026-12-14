@@ -1,33 +1,3 @@
-"""Local Google Drive settings for AIO Downloader.
-
-Stores *this machine's* Drive preferences — which locally-added account
-uploads use, and which folder they go to — in ``settings.json`` inside the
-state/tools dir (see aio_platform.tools_dir; $AIO_DOWNLOADER_DIR wins).
-
-Nothing here is a product default and nothing ships with the repo: a fresh
-clone has zero accounts and zero credentials. Each install adds its OWN
-Google account locally; tokens live only on that machine, in:
-
-    <state dir>/gdrive-accounts/<name>.json        named account tokens
-    <state dir>/gdrive-accounts/<name>.meta.json   {"email": ...} sidecar
-    <state dir>/.runtime/google_token.json          the "local" account:
-                                                    a token that already
-                                                    exists on this machine
-                                                    (historical location)
-
-settings.json holds only non-secret preferences:
-
-    {"drive_account": "<name or ''>", "drive_folder": "<name, id, or ''>",
-     "max_parallel": 2, "site_rules": {"youtube.com": "720p"}}
-
-An empty drive_account means "auto": when exactly one account exists on
-this machine it is used; with several, the user must pick one.
-
-max_parallel is how many downloads the worker pool runs at once
-(1..4, default 2; $AIO_MAX_PARALLEL overrides it). site_rules maps a
-hostname to a format preset (or raw yt-dlp selector) applied to jobs
-whose URL host matches — see match_site_rule().
-"""
 import json
 import os
 import re
@@ -35,14 +5,12 @@ from pathlib import Path
 
 try:
     from aio_platform import tools_dir as _platform_tools_dir
-except Exception:  # pragma: no cover - platform module always ships with us
+except Exception:
     _platform_tools_dir = None
 
 SETTINGS_FILENAME = "settings.json"
 ACCOUNTS_DIRNAME = "gdrive-accounts"
 LEGACY_TOKEN_RELPATH = Path(".runtime") / "google_token.json"
-# Name for a token that already lives on this machine at the historical
-# location. It is a local account like any other — not a shipped default.
 LOCAL_ACCOUNT = "local"
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -59,7 +27,6 @@ DEFAULT_SETTINGS = {
 
 
 def state_dir() -> Path:
-    """The state/tools dir settings and account tokens live in."""
     if _platform_tools_dir is not None:
         return _platform_tools_dir()
     env = os.environ.get("AIO_DOWNLOADER_DIR")
@@ -84,7 +51,6 @@ def legacy_token_path() -> Path:
 
 
 def validate_account_name(name):
-    """Account names become filenames — keep them tame. Returns the name."""
     name = (name or "").strip()
     if not _NAME_RE.match(name) or name.endswith(".meta") or name == "settings":
         raise ValueError(
@@ -106,12 +72,6 @@ def _meta_path(name) -> Path:
 
 
 def account_email(name):
-    """Best-effort identity label for an account, or None.
-
-    Read from the add-account sidecar, or from an "email"/"account" key if
-    the token file itself carries one. Token contents are never returned —
-    only this one identity string.
-    """
     try:
         meta = json.loads(_meta_path(name).read_text())
         if isinstance(meta, dict) and meta.get("email"):
@@ -157,12 +117,6 @@ _HOST_RE = re.compile(rf"^{_HOST_LABEL}(?:\.{_HOST_LABEL})+$")
 
 
 def normalize_rule_host(raw) -> str:
-    """Canonical site-rule key from user input: a bare lowercase hostname.
-
-    Accepts 'YouTube.com', 'www.youtube.com', or a pasted URL; returns
-    'youtube.com'. Raises ValueError for anything that is not a plausible
-    hostname — rule keys become match targets, so keep them strict.
-    """
     host = (raw or "").strip().lower()
     if "://" in host:
         host = host.split("://", 1)[1]
@@ -207,13 +161,12 @@ def load_settings() -> dict:
                 try:
                     rules[normalize_rule_host(host)] = _validate_rule_value(value)
                 except ValueError:
-                    continue  # a hand-edited bad rule is skipped, not fatal
+                    continue
             settings["site_rules"] = rules
     return settings
 
 
 def effective_max_parallel(settings=None) -> int:
-    """Worker-pool size: $AIO_MAX_PARALLEL > settings > default, clamped 1..4."""
     env = os.environ.get("AIO_MAX_PARALLEL", "").strip()
     if env:
         try:
@@ -228,12 +181,6 @@ def effective_max_parallel(settings=None) -> int:
 
 
 def match_site_rule(url, settings=None):
-    """(format_value, matched_host) for *url* from settings' site_rules.
-
-    Host matching is by suffix on DNS labels: a 'tiktok.com' rule matches
-    'www.tiktok.com' and 'vt.tiktok.com' but not 'nottiktok.com'. The
-    longest matching rule wins. Returns (None, None) when nothing matches.
-    """
     settings = settings if settings is not None else load_settings()
     rules = settings.get("site_rules") or {}
     if not rules or not url:
@@ -254,7 +201,6 @@ def match_site_rule(url, settings=None):
 
 
 def save_settings(updates) -> dict:
-    """Merge *updates* into settings.json (validated) and return the result."""
     settings = load_settings()
     if "drive_account" in updates:
         account = (updates["drive_account"] or "").strip()
@@ -308,7 +254,6 @@ def save_settings(updates) -> dict:
 
 
 def list_accounts() -> list:
-    """Accounts present ON THIS MACHINE: [{name, email, active, source}]."""
     names = []
     adir = accounts_dir()
     if adir.is_dir():
@@ -331,15 +276,8 @@ def list_accounts() -> list:
 
 
 def active_account_name(settings=None) -> str:
-    """The account uploads should use, or '' when none can be determined.
-
-    Settings choice wins (when its token still exists on disk); otherwise
-    the machine's only account is used automatically.
-    """
     settings = settings if settings is not None else load_settings()
     chosen = (settings.get("drive_account") or "").strip()
-    # (list_accounts calls back into this function for the "active" flag,
-    # so resolve presence directly here to avoid recursion.)
     present = set()
     adir = accounts_dir()
     if adir.is_dir():

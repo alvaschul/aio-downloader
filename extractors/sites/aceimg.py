@@ -1,16 +1,3 @@
-"""aceimg.com extractor.
-
-aceimg is a flat file-sharing host.  Every upload gets a file id of
-the form ``<id>.<ext>`` which is served directly from its CDN
-(``cdn.aceimg.com`` / ``cdn2.aceimg.com``); share links point at the
-site's viewer page (``aceimg.com/upload/?f=<id>.<ext>``).  The CDN
-answers a plain GET with the file — no Referer, cookies, or signing —
-so this extractor maps every supported URL shape to the file's CDN
-URL and streams it down itself, reporting progress through the
-standard callback (the files are often images, which yt-dlp will not
-fetch, so the download does not go through yt-dlp).
-"""
-
 import logging
 import os
 import re
@@ -30,8 +17,6 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/126.0 Safari/537.36"
 )
 
-# The site's own taxonomy (from its upload classifier): these are the
-# extensions an aceimg file id can carry.
 MEDIA_EXTENSIONS = frozenset(
     "jpg jpeg png gif bmp webp tiff tif heic avif "
     "mp4 webm ogv mov avi mkv".split()
@@ -44,7 +29,6 @@ _TIMEOUT = 900
 
 
 def _file_id_from_name(name: str) -> Optional[str]:
-    """Return the name if it is a plausible aceimg file id, else None."""
     match = _FILE_ID_RE.match(name or "")
     if match and match.group(1).lower() in MEDIA_EXTENSIONS:
         return name
@@ -52,11 +36,6 @@ def _file_id_from_name(name: str) -> Optional[str]:
 
 
 def resolve_file(url: str) -> Tuple[str, str]:
-    """Map a supported aceimg URL to ``(file_id, direct_url)``.
-
-    CDN URLs keep the CDN host Alva pasted; viewer/bare URLs resolve
-    to the canonical ``cdn.aceimg.com`` host.
-    """
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     path = unquote(parsed.path or "")
@@ -89,7 +68,6 @@ def _format_speed(bytes_per_sec: float) -> str:
 
 
 def download_file(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
-    """Stream the file behind an aceimg URL into ``outdir``."""
     try:
         file_id, direct_url = resolve_file(url)
     except Exception as exc:

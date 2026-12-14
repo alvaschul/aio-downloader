@@ -1,10 +1,3 @@
-"""Shared resolver for the vidovr.com/jwplyr.com video hosts.
-
-Both hosts expose the same lightweight embed chain.  This module only follows
-the links returned by the site itself; it does not attempt to bypass bot
-checks, authentication, or access controls.
-"""
-
 import html
 import logging
 import os
@@ -36,7 +29,6 @@ def _fetch_html(url: str, referer: Optional[str] = None) -> str:
 
 
 def _decode_url(value: str) -> str:
-    """Normalize HTML and JavaScript escaping used in embedded URLs."""
     value = html.unescape(value)
     return value.replace(r"\u0026", "&").replace(r"\u003D", "=")
 
@@ -58,8 +50,6 @@ def _extract_iframe_url(page_url: str, page_html: str) -> str:
 
 
 def _extract_stream_page(iframe_html: str) -> str:
-    # The player page emits playerPath as a JS string.  Keep a generic
-    # stream.php fallback for minor template changes.
     match = re.search(r"\bplayerPath\s*=\s*['\"]([^'\"]+)", iframe_html)
     if not match:
         match = re.search(r"https?://[^\"'<>\s]+/stream\.php\?[^\"'<>\s]+", iframe_html)
@@ -70,8 +60,6 @@ def _extract_stream_page(iframe_html: str) -> str:
 
 
 def _extract_direct_url(stream_html: str) -> str:
-    # The source is intentionally extension-less on these hosts, so do not
-    # require .mp4/.m3u8 in the match.
     match = re.search(
         r"<(?:source|video)\b[^>]*\bsrc\s*=\s*['\"]([^'\"]+)",
         stream_html,
@@ -83,7 +71,6 @@ def _extract_direct_url(stream_html: str) -> str:
 
 
 def resolve_video(url: str) -> Tuple[str, str, str]:
-    """Return ``(direct_url, title, iframe_url)`` for a supported page."""
     page_html = _fetch_html(url)
     iframe_url = _extract_iframe_url(url, page_html)
     iframe_html = _fetch_html(iframe_url, referer=url)
@@ -106,7 +93,6 @@ _SIZE_UNIT_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "Ti
 
 
 def _size_value_to_bytes(num: str, unit: str) -> Optional[int]:
-    """'927.65' + 'MiB' -> byte count (yt-dlp sizes are 1024-based)."""
     try:
         return int(float(num) * _SIZE_UNIT_BYTES[unit])
     except (KeyError, ValueError):
@@ -114,14 +100,6 @@ def _size_value_to_bytes(num: str, unit: str) -> Optional[int]:
 
 
 def _parse_progress(line: str) -> Tuple[Optional[float], Optional[str], Optional[int], Optional[int]]:
-    """Parse a yt-dlp ``[download]`` line.
-
-    Returns (percent|None, speed|None, downloaded_bytes|None,
-    total_bytes|None), mirroring video_server's parser. Kept local on
-    purpose: importing the server's parser from an extractor would be
-    circular. Percent lines carry the total (downloaded is derived);
-    percent-less lines carry the downloaded-so-far size instead.
-    """
     if "[download]" not in line:
         return None, None, None, None
     pct_match = _PROGRESS_PCT_RE.search(line)
@@ -143,15 +121,6 @@ def _parse_progress(line: str) -> Tuple[Optional[float], Optional[str], Optional
 
 
 def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
-    """Run yt-dlp streaming its output, forwarding progress to progress_cb.
-
-    Returns ``(returncode, last_line, timed_out, last_downloaded,
-    last_total)`` — the last two are the final size figures seen, for the
-    caller's completion callback.  A watchdog thread
-    enforces the overall timeout even if yt-dlp goes silent.  InterruptedError
-    from progress_cb (the server's cancel signal) propagates to the caller
-    after the process has been killed.
-    """
     proc = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -195,18 +164,13 @@ def _run_ytdlp_streaming(command, progress_cb=None, timeout: int = 900):
 
 
 def download_resolved(url: str, outdir: str, fmt: str = "best", progress_cb=None) -> Tuple[bool, str]:
-    """Resolve a page and download its direct source with yt-dlp."""
     try:
         direct_url, title, _ = resolve_video(url)
         os.makedirs(outdir, exist_ok=True)
-        # Use the source page id for a stable, filesystem-safe output name.
         match = re.search(r"/(?:d|e)/([A-Za-z0-9_-]+)", url)
         stem = match.group(1) if match else re.sub(r"[^A-Za-z0-9._-]+", "_", title).strip("._")
         stem = stem or "video"
         output = os.path.join(outdir, f"{stem}.%(ext)s")
-        # The file CDN 403s without a Referer; the direct source is embedded
-        # by a player page on the watch site's own origin, so send that
-        # origin as the Referer exactly as a browser would.
         parsed = urlparse(url)
         referer = f"{parsed.scheme}://{parsed.netloc}/"
         command = [

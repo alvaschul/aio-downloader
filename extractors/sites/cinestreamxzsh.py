@@ -1,42 +1,3 @@
-"""cinestreamxzsh.com extractor.
-
-cinestreamxzsh is one of the mirror domains for an iPlayer-style
-file-share H5 page (the same backend also serves hugeboxfly.com and
-friends).  A share link looks like::
-
-    https://www.cinestreamxzsh.com/?linkid=<link_id>
-    https://www.cinestreamxzsh.com/h5?linkid=<link_id>&dir_id=<dir_id>
-
-The page itself is a Vue SPA shell — yt-dlp's generic extractor sees
-no media in it — but everything the page does goes through a public
-JSON API at ``api.qckenacio.to``:
-
-* ``POST /v1/h5_open_data`` with ``{uid:"", dir_id, link_id,
-  open_link:true, page_size, current_page}`` returns the share's
-  owner (``user.id``) and its file listing (``files[]``, each with
-  ``id`` and ``file_meta{display_name,size,type,...}``).
-* ``POST /v1/h5/download_file_url`` with ``{uid, file_id}`` returns
-  the direct file URL as base64 AES-256-CBC ciphertext (PKCS7),
-  key/IV hardcoded in the site's own JS bundle.  The decrypted URL
-  is a plain CDN MP4 (range requests work, no Referer/cookies).
-
-Note the apex domain has no DNS A record; the site lives on ``www``.
-Both hosts are matched so a pasted apex link still routes here (the
-API calls do not depend on the page host at all).
-
-A share can hold several files (and folders).  This extractor
-downloads every FILE entry in the listing, recursing into folders
-depth-first (some shares — e.g. linkId 2125624156862181377 — have
-*only* folders at the root: 1,276 of them, files nested inside).
-``playlist_cap`` bounds how many files are taken and stops the
-folder walk as soon as the cap is met.  Without a cap, a recursed
-share that turns out to be catalog-sized (more than
-``_NO_CAP_MAX_FILES`` files or ``_NO_CAP_MAX_BYTES`` bytes) is
-refused with a truthful message instead of filling the disk; set a
-Playlist cap, or pass a link with ``dir_id`` to target one folder's
-contents, or ``file_id`` to take a single file.
-"""
-
 import base64
 import gzip
 import http.client
@@ -62,8 +23,6 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 )
 
-# Hardcoded in the site's JS bundle (play-page chunk): the download
-# URL endpoint answers AES-256-CBC/PKCS7 ciphertext under this key/IV.
 _AES_KEY = b"CMrhmcd9oFUjWBBleiMfS0BiBfupaVsG"
 _AES_IV = b"2Xk4dLo38c9Z2Q2a"
 
@@ -71,31 +30,13 @@ _PAGE_SIZE = 50
 _CHUNK = 256 * 1024
 _FILE_TIMEOUT = 900
 _MAX_DEPTH = 10
-# No-cap safety guard for recursed shares: a root link can point at a
-# whole catalog (1,276 folders / likely hundreds of GB), which must
-# not be grabbed wholesale onto the server disk by accident.
 _NO_CAP_MAX_FILES = 200
 _NO_CAP_MAX_BYTES = 10 * 1024 ** 3
-# extract_info (Detect) only samples the share; never walk it all.
 _INFO_MAX_ENTRIES = 100
-# Picker listings use a larger page so a 1,276-folder root is seven
-# API calls instead of twenty-six.  The API accepts this size; the
-# download walk keeps the smaller page so a playlist cap can stop
-# before paging through a whole catalog.
 _PICKER_PAGE_SIZE = 200
-# An explicit picker selection is its own bound, so the no-cap
-# catalog guard does not apply.  This much larger sanity limit only
-# stops an accidental select-everything from filling the server disk
-# (selected files accumulate locally until the Drive upload pass).
 _SELECTION_MAX_FILES = 500
 _SELECTION_MAX_BYTES = 15 * 1024 ** 3
 
-
-# ---------------------------------------------------------------------------
-# Minimal AES (decrypt only) — avoids a new dependency for one endpoint.
-# S-boxes are generated from the GF(2^8) definition instead of embedding
-# 512 table entries.
-# ---------------------------------------------------------------------------
 
 def _gf_mul(a: int, b: int) -> int:
     result = 0
@@ -108,7 +49,6 @@ def _gf_mul(a: int, b: int) -> int:
 
 
 def _build_sboxes() -> Tuple[List[int], List[int]]:
-    # Multiplicative inverse in GF(2^8) via exponentiation (a^254).
     def gf_pow(a: int, e: int) -> int:
         result = 1
         while e:
@@ -137,7 +77,6 @@ _RCON = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1B, 0x36,
 
 
 def _expand_key(key: bytes) -> List[bytes]:
-    """AES key expansion; returns the round keys (16 bytes each)."""
     nk = len(key) // 4
     nr = nk + 6
     words = [list(key[4 * i:4 * i + 4]) for i in range(nk)]
@@ -157,7 +96,6 @@ def _expand_key(key: bytes) -> List[bytes]:
 
 
 def _decrypt_block(block: bytes, round_keys: List[bytes]) -> bytes:
-    # State is column-major: state[r][c] = block[r + 4c].
     state = [[block[r + 4 * c] for c in range(4)] for r in range(4)]
     nr = len(round_keys) - 1
 
@@ -201,7 +139,6 @@ def _decrypt_block(block: bytes, round_keys: List[bytes]) -> bytes:
 
 
 def aes_cbc_decrypt(ciphertext: bytes, key: bytes, iv: bytes) -> bytes:
-    """AES-CBC decrypt with PKCS7 unpadding."""
     if not ciphertext or len(ciphertext) % 16:
         raise ValueError("ciphertext is not a whole number of AES blocks")
     round_keys = _expand_key(key)
@@ -219,10 +156,7 @@ def aes_cbc_decrypt(ciphertext: bytes, key: bytes, iv: bytes) -> bytes:
 
 
 def decrypt_download_url(payload: str) -> str:
-    """Decrypt a download_file_url response body to the direct URL."""
     text = (payload or "").strip().strip('"')
-    # Tolerate a JSON envelope ({"data": "<base64>"}) as well as the
-    # bare base64 string the endpoint currently returns.
     if text.startswith("{"):
         try:
             data = json.loads(text)
@@ -233,17 +167,7 @@ def decrypt_download_url(payload: str) -> str:
     return aes_cbc_decrypt(ciphertext, _AES_KEY, _AES_IV).decode("utf-8")
 
 
-# ---------------------------------------------------------------------------
-# Link parsing + API
-# ---------------------------------------------------------------------------
-
 def parse_link(url: str) -> Dict[str, str]:
-    """Extract link_id / dir_id / file_id from a share URL.
-
-    The site reads ``linkid`` from the query (case-insensitively) and
-    also accepts it in the hash; deep links use ``link_id``.  Params
-    may sit in the query string or after ``#/play?...``.
-    """
     parsed = urlparse(url)
     params: Dict[str, str] = {}
     for source in (parsed.query, parsed.fragment):
@@ -253,7 +177,6 @@ def parse_link(url: str) -> Dict[str, str]:
                 params.setdefault(key.lower(), values[0])
     link_id = params.get("linkid") or params.get("link_id") or ""
     if not link_id:
-        # Hash-only form: https://www.cinestreamxzsh.com/#<link_id>
         fragment = unquote(parsed.fragment or "").strip("/")
         if fragment.isdigit():
             link_id = fragment
@@ -273,8 +196,6 @@ def _api_post(path: str, payload: Dict[str, Any], timeout: int = 30) -> str:
             "User-Agent": USER_AGENT,
             "Origin": PAGE_ORIGIN,
             "Referer": PAGE_ORIGIN + "/",
-            # Listing responses carry large unrelated arrays
-            # (top100/recent videos); gzip cuts ~180KB to ~17KB.
             "Accept-Encoding": "gzip",
         },
         method="POST",
@@ -288,12 +209,6 @@ def _api_post(path: str, payload: Dict[str, Any], timeout: int = 30) -> str:
 
 def _iter_listing(link_id: str, dir_id: str, state: Dict[str, str],
                   page_size: int = _PAGE_SIZE):
-    """Yield one directory's entries page by page.
-
-    ``state["uid"]`` is filled with the share owner's uid from the
-    first response.  Being a generator, callers can stop early (cap
-    reached) without paging through a thousand-folder root.
-    """
     page = 1
     while True:
         payload = {
@@ -304,9 +219,6 @@ def _iter_listing(link_id: str, dir_id: str, state: Dict[str, str],
             "page_size": page_size,
             "current_page": page,
         }
-        # The share API occasionally drops a listing page mid-body
-        # (IncompleteRead); the request is read-only/idempotent, so
-        # retry a few times before giving up.
         for attempt in range(3):
             try:
                 body = _api_post("/v1/h5_open_data", payload)
@@ -333,7 +245,6 @@ def _iter_listing(link_id: str, dir_id: str, state: Dict[str, str],
 def list_share_files(link_id: str, dir_id: str = "",
                      page_size: int = _PAGE_SIZE
                      ) -> Tuple[str, List[Dict[str, Any]]]:
-    """Return ``(owner_uid, files)`` for one directory (all pages)."""
     state = {"uid": ""}
     files = list(_iter_listing(link_id, dir_id, state, page_size=page_size))
     return state["uid"], files
@@ -341,17 +252,6 @@ def list_share_files(link_id: str, dir_id: str = "",
 
 def list_picker_entries(url: str, dir_id: Optional[str] = None
                         ) -> Dict[str, Any]:
-    """List one share directory for the picker UI.
-
-    Only this directory is fetched.  Folder entries deliberately
-    carry ``size``/``file_count`` as ``None``: the share API does not
-    provide them, and counting every folder in a catalog root would
-    mean over a thousand extra API calls.  The UI fills a folder's
-    count/size in when that folder is opened (or checked), from the
-    direct entries returned here; ``direct_*`` totals describe the
-    directory being listed, and ``has_subfolders`` tells the UI when
-    those totals are not the folder's whole recursive total.
-    """
     link = parse_link(url)
     if not link["link_id"]:
         raise ValueError("cinestreamxzsh link is missing its linkid parameter")
@@ -374,9 +274,6 @@ def list_picker_entries(url: str, dir_id: Optional[str] = None
         else:
             direct_files += 1
             direct_bytes += size or 0
-        # File entries carry a real cover image (file_meta.thumbnail,
-        # a CDN JPEG); directory entries do not.  Only pass through
-        # http(s) URLs — the picker renders this straight into <img>.
         thumbnail = meta.get("thumbnail")
         if not isinstance(thumbnail, str) or not thumbnail.startswith(
                 ("https://", "http://")):
@@ -391,7 +288,6 @@ def list_picker_entries(url: str, dir_id: Optional[str] = None
             "thumbnail": thumbnail,
             "duration": (int(duration) if isinstance(duration, (int, float))
                          and duration > 0 else None),
-            # Unknown until the folder itself is listed; never fake it.
             "file_count": None,
         })
     return {
@@ -408,7 +304,7 @@ def list_picker_entries(url: str, dir_id: Optional[str] = None
 
 
 class ShareTooLargeError(RuntimeError):
-    """A recursed share exceeded the no-cap safety guard."""
+    pass
 
 
 def collect_share_files(link_id: str, dir_id: str = "",
@@ -418,17 +314,6 @@ def collect_share_files(link_id: str, dir_id: str = "",
                         initial_folder: str = "",
                         limit_message: Optional[str] = None
                         ) -> Tuple[str, List[Dict[str, Any]], bool]:
-    """Collect FILE entries, recursing into folders depth-first.
-
-    Returns ``(owner_uid, entries, truncated)``; each entry carries a
-    ``_folder`` annotation (the containing folder's display name, ""
-    at the root).  With ``cap`` the walk stops the moment the cap is
-    met (``truncated`` True).  Without a cap, a recursed share larger
-    than the safety guard raises :class:`ShareTooLargeError`.
-    ``max_files``/``max_bytes`` replace that guard with explicit
-    limits (used for picker selections, where the selection itself
-    is the bound and only an absurd total is refused).
-    """
     state = {"uid": ""}
     entries: List[Dict[str, Any]] = []
     visited = {dir_id} if dir_id else set()
@@ -482,15 +367,6 @@ def collect_share_files(link_id: str, dir_id: str = "",
 
 
 def normalize_selection(selection: Any) -> Dict[str, List[Dict[str, str]]]:
-    """Validate/dedupe a picker selection from the UI/API.
-
-    Shape: ``{"dirs": [{"id", "name"}], "files": [{"id",
-    "parent_dir_id", "folder"}]}`` (bare id strings are accepted
-    too).  Names/folders are display hints only — sizes and file
-    names are re-read from the share listing at download time.
-    Raises ValueError on a malformed selection; an empty selection
-    normalizes to two empty lists.
-    """
     if selection is None:
         return {"dirs": [], "files": []}
     if not isinstance(selection, dict):
@@ -537,16 +413,6 @@ def _selection_limit_message() -> str:
 
 def collect_selected_files(link_id: str, selection: Any
                            ) -> Tuple[str, List[Dict[str, Any]]]:
-    """Collect exactly the picker-selected folders/files.
-
-    Selected folders are recursed whole; selected files are looked
-    up in their parent directory's listing so names/sizes come from
-    the share, not the client.  Overlaps (a file also inside a
-    selected folder) are deduplicated by file id.  The no-cap
-    catalog guard does not apply — the selection is the bound — but
-    the larger selection sanity limit does, checked cumulatively
-    before anything downloads.
-    """
     selected = normalize_selection(selection)
     if not selected["dirs"] and not selected["files"]:
         raise ValueError("selection is empty")
@@ -602,7 +468,6 @@ def collect_selected_files(link_id: str, selection: Any
 
 
 def resolve_direct_url(uid: str, file_id: str) -> str:
-    """Resolve one file's direct CDN URL via the download endpoint."""
     body = _api_post("/v1/h5/download_file_url",
                      {"uid": uid, "file_id": file_id})
     url = decrypt_download_url(body)
@@ -631,21 +496,6 @@ def download_share(url: str, outdir: str, progress_cb=None,
                    force: bool = False,
                    report: Optional[Dict[str, Any]] = None
                    ) -> Tuple[bool, str]:
-    """Download the files in a cinestreamxzsh share link.
-
-    Folders are recursed depth-first; ``playlist_cap`` bounds the
-    file count (and stops the folder walk early).  See the module
-    docstring for the no-cap safety guard on catalog-sized shares.
-    With ``selection`` (the picker), exactly the selected
-    folders/files download and the cap/file_id in the link do not
-    apply.
-
-    ``ledger`` (the already-downloaded memory) skips files already
-    in Drive unless ``force``; ``report``, when given, is filled
-    with ``files`` (downloaded: name/path/size/source_key) and
-    ``skipped`` lists so the caller can record uploads and tell the
-    user exactly what was skipped.
-    """
     link = parse_link(url)
     if not link["link_id"]:
         return False, "cinestreamxzsh link is missing its linkid parameter"
@@ -657,10 +507,6 @@ def download_share(url: str, outdir: str, progress_cb=None,
             uid, entries = collect_selected_files(
                 link["link_id"], normalized)
         elif link["file_id"]:
-            # Single-file link: one listing page for the owner uid
-            # (and the file's name/size if it sits at the top); the
-            # download endpoint only needs uid + file_id, so there
-            # is no need to walk folders looking for it.
             state = {"uid": ""}
             entries = []
             for seen, entry in enumerate(
@@ -704,8 +550,6 @@ def download_share(url: str, outdir: str, progress_cb=None,
         meta = entry.get("file_meta") or {}
         name = _safe_name(meta.get("display_name") or "", file_id)
         if name in used_names:
-            # Same display name in another folder: prefix the folder
-            # so neither file overwrites the other in the flat outdir.
             folder = _safe_name(entry.get("_folder") or "", "")
             candidate = f"{folder} - {name}" if folder else name
             suffix = 2
@@ -740,7 +584,6 @@ def download_share(url: str, outdir: str, progress_cb=None,
                 continue
         if expected and os.path.isfile(dest) \
                 and os.path.getsize(dest) == expected:
-            # Already downloaded (e.g. re-run with a higher cap).
             downloaded_all += expected
             names.append(name)
             if report is not None:
@@ -868,8 +711,6 @@ class CinestreamxzshExtractor(BaseExtractor):
             link = parse_link(url)
             if not link["link_id"]:
                 raise RuntimeError("link is missing its linkid parameter")
-            # Sample only: a folders-only root can hide a whole
-            # catalog, and Detect must stay fast.
             _uid, files, truncated = collect_share_files(
                 link["link_id"], link["dir_id"], cap=_INFO_MAX_ENTRIES)
             entries = []

@@ -1,15 +1,3 @@
-"""Catalog filename index for cinestreamxzsh shares.
-
-A catalog share (1,276 folders) cannot be searched folder-by-folder
-from the picker. This module builds a local SQLite index of file
-metadata (name, size, folder, thumbnail, duration) by listing every
-folder once, gently: sequential requests with a delay between them
-(a few per second at most), progress persisted after every folder,
-resumable after errors or restarts, refreshable on demand.
-
-The index lives in the state dir (share-index.sqlite3) — metadata
-only, never file contents, never credentials.
-"""
 import os
 import sqlite3
 import threading
@@ -20,14 +8,10 @@ from pathlib import Path
 
 try:
     from aio_platform import tools_dir as _platform_tools_dir
-except Exception:  # pragma: no cover
+except Exception:
     _platform_tools_dir = None
 
 INDEX_FILENAME = "share-index.sqlite3"
-# Gentleness budget: at most ~3 listing requests/second against the
-# share API. Folder listings take ~1s+ each, so a few concurrent
-# workers with a small delay stays inside that budget while keeping
-# a 1,276-folder catalog build to minutes, not half an hour.
 DEFAULT_DELAY = 0.35
 DEFAULT_WORKERS = 3
 _LOCK = threading.Lock()
@@ -96,7 +80,6 @@ def _set_state(conn, link_id, state, error=None):
 
 
 def status(link_id) -> dict:
-    """Index state for one share: none|building|ready|error + counts."""
     try:
         with _LOCK, _connect() as conn:
             row = conn.execute(
@@ -144,14 +127,6 @@ def _store_listing(conn, link_id, dir_id, folder_name, entries):
 
 def build(link_id, list_fn, delay=DEFAULT_DELAY, refresh=False,
           sleep=time.sleep, workers=DEFAULT_WORKERS) -> dict:
-    """Build/resume the index for *link_id* (blocking; run in a thread).
-
-    ``list_fn(dir_id)`` returns picker-shaped entries for one
-    directory ("" = share root). Progress is committed after every
-    folder, so an error or restart resumes where it stopped. On
-    error the state becomes 'error' with the message — never a
-    silent partial index pretending to be complete.
-    """
     with _LOCK:
         conn = _connect()
         try:
@@ -184,7 +159,6 @@ def build(link_id, list_fn, delay=DEFAULT_DELAY, refresh=False,
                     "WHERE link_id=?", (_now(), link_id))
             if delay:
                 sleep(delay)
-        # Reset any in-progress claims from a crashed/interrupted build.
         with _LOCK, _connect() as conn:
             conn.execute(
                 "UPDATE folders SET done=0 WHERE link_id=? AND done=2",
@@ -254,7 +228,6 @@ def build(link_id, list_fn, delay=DEFAULT_DELAY, refresh=False,
 
 
 def search(link_id, query, limit=300) -> dict:
-    """Filename search across the whole indexed share."""
     q = (query or "").strip()
     if not q:
         return {"entries": [], "total": 0}

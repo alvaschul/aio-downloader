@@ -25,8 +25,6 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/d/zpdpprdapi8v"))
         self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/d/mlc5scgi93bg"))
         self.assertTrue(JvplayerExtractor().can_extract("https://jvplayer.org/d/ww7f2r0cr5im"))
-        # /e/<id> is an alternate route to the same watch page on every
-        # family host (verified live on vidovr/jvplayer/detik 2026-12-07).
         self.assertTrue(VidovrExtractor().can_extract("https://vidovr.com/e/hv5livk13y4r"))
         self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/e/bt0o3ecfr8sg"))
         self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/e/mlc5scgi93bg"))
@@ -67,8 +65,6 @@ class VideqExtractorTests(unittest.TestCase):
 
     @patch("extractors.sites._videq._fetch_html")
     def test_resolve_video_detikwatch_script_set_iframe(self, fetch):
-        # detik.watch sets the iframe src from an inline script on play
-        # instead of a static src attribute.
         fetch.side_effect = [
             "<script>document.getElementById('videq_iframe').src = "
             "'/ip129jk?id=abc123&amp;t=tok.en';</script>",
@@ -83,9 +79,6 @@ class VideqExtractorTests(unittest.TestCase):
 
     @patch("extractors.sites._videq._fetch_html")
     def test_resolve_video_jvplayer_var_src_iframe(self, fetch):
-        # jvplayer.org declares the embed URL as a `var SRC = '...'`
-        # inline-script string (the same signed /ip129jk hop as the
-        # rest of the family, bucket vidoycdn).
         fetch.side_effect = [
             "<script>var SRC = '/ip129jk?id=6d69&amp;t=tok.en';</script>",
             'var playerPath = "https://jvplayer.org/stream.php?bucket=vidoycdn\\u0026id=ww7f2r0cr5im";',
@@ -99,9 +92,6 @@ class VideqExtractorTests(unittest.TestCase):
 
     @patch("extractors.sites._videq._fetch_html")
     def test_resolve_video_embed_route_e(self, fetch):
-        # The /e/<id> route serves the same watch page as /d/<id>
-        # (verified byte-identical on vidovr), so the same three-hop
-        # chain resolves it.
         fetch.side_effect = [
             '<title>Landing</title><iframe src="/ip129jk?id=1&amp;t=abc"></iframe>',
             'const playerPath = "https://vidovr.com/stream.php?bucket=vidoycdn\\\\u0026id=example";',
@@ -168,13 +158,6 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertEqual(command[-1], "https://mp4-09.overfetch.video/file-token")
 
 class _FakeYtdlp:
-    """A throwaway ``yt-dlp`` executable placed first on PATH.
-
-    The script body is supplied by the test; two capture files are wired
-    through the environment: $FAKE_YTDLP_ARGS receives the argv (one per
-    line) when the script runs ``printf '%s\\n' "$@" > "$FAKE_YTDLP_ARGS"``,
-    and $FAKE_YTDLP_PID is available for pid capture.
-    """
 
     def __init__(self, body):
         self._body = body
@@ -292,7 +275,7 @@ class VideqStreamingTests(unittest.TestCase):
 
 class VideqRegistryTests(unittest.TestCase):
     def test_registry_maps_both_domains(self):
-        import extractors.sites  # noqa: F401
+        import extractors.sites
         self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/d/example").info.name, "vidovr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/d/example").info.name, "jwplyr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://detik.watch/d/example").info.name, "detikwatch")

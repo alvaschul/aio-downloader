@@ -18,8 +18,6 @@ from extractors.sites.cinestreamxzsh import (
 
 SHARE_URL = "https://www.cinestreamxzsh.com/?linkid=1859529444729966593"
 
-# Real download_file_url response captured from the live API
-# (uid 1829035639102922754, file 12fe08e1-...) and its plaintext.
 SAMPLE_CIPHERTEXT = (
     "lMe8f6PMojm1GlySOQZlUJd3YwC7Bw2wV46it9nXDrEOF7FgCN7k5AnM0gFM9V1iwjMfgM"
     "BUNT42GmS6QYr4O8dfn0R3MvOtC6+XkX3QOMREeeKf1EiRZzHDIOFWIm8P"
@@ -31,7 +29,6 @@ SAMPLE_URL = (
 
 
 class _FakeResponse:
-    """Minimal stand-in for an urlopen response (chunked reads)."""
 
     def __init__(self, payload: bytes, chunk: int = 4):
         self._payload = payload
@@ -66,8 +63,6 @@ def _file(fid, name, size):
 
 
 def _dir(did, name):
-    # Directory ids must exceed 8 chars or the extractor (like the
-    # site) treats the listing as the share root.
     return {"id": did, "file_meta": {"type": "DIRECTORY",
                                      "display_name": name, "size": 0}}
 
@@ -118,7 +113,7 @@ class CinestreamxzshDecryptTests(unittest.TestCase):
 
     def test_garbage_rejected(self):
         with self.assertRaises(Exception):
-            decrypt_download_url("aGVsbG8=")  # "hello", not AES blocks
+            decrypt_download_url("aGVsbG8=")
 
 
 class CinestreamxzshDownloadTests(unittest.TestCase):
@@ -130,11 +125,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
 
     def _run(self, files, payloads, url=SHARE_URL, progress_cb=None,
              folder_files=None, playlist_cap=None, selection=None):
-        """payloads: bytes served by the fake CDN, in call order.
-
-        ``files`` is the root listing; ``folder_files`` maps a
-        directory id to its listing (default: empty folder).
-        """
         calls = []
         folder_files = folder_files or {}
 
@@ -149,8 +139,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
             raise AssertionError(path)
 
         def fake_open(request, timeout=30):
-            # Every resolved URL is SAMPLE_URL in these tests; serve
-            # payloads in call order.
             return _FakeResponse(payloads.pop(0))
 
         with patch.object(cs, "_api_post", fake_api), \
@@ -177,15 +165,12 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
             self.assertEqual(fh.read(), b"12345678")
         with open(os.path.join(self.outdir, "clip-two.mp4"), "rb") as fh:
             self.assertEqual(fh.read(), b"abcd")
-        # Listing first (link_id threaded), then one resolve per file
-        # with the owner uid from the listing.
         self.assertEqual(calls[0][0], "/v1/h5_open_data")
         self.assertEqual(calls[0][1]["link_id"], "1859529444729966593")
         resolves = [c for c in calls if c[0] == "/v1/h5/download_file_url"]
         self.assertEqual([c[1]["file_id"] for c in resolves], ["f1", "f2"])
         self.assertTrue(all(c[1]["uid"] == "1829035639102922754"
                             for c in resolves))
-        # Final progress: 100%, downloaded == total == 12.
         self.assertEqual(progress[-1][0], 100.0)
         self.assertEqual(progress[-1][3], 12)
         self.assertEqual(progress[-1][4], 12)
@@ -223,9 +208,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.outdir), [])
 
     def test_folders_only_root_recurses(self):
-        # Alva's real share shape (linkId 2125624156862181377): the
-        # root listing is ONLY folders, files nested inside.  This
-        # used to fail with "share contains no downloadable files".
         files = [_dir("dir-00001", "1280"), _dir("dir-00002", "1279")]
         (ok, msg), calls = self._run(
             files, [b"aaaa", b"bbbb", b"cccc"],
@@ -239,7 +221,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertIn("3 files", msg)
         self.assertEqual(sorted(os.listdir(self.outdir)),
                          ["a.mp4", "b.mp4", "c.mp4"])
-        # linkId (capital I) parsed and threaded to the API.
         self.assertEqual(calls[0][1]["link_id"], "2125624156862181377")
 
     def test_playlist_cap_stops_folder_walk_early(self):
@@ -296,7 +277,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
 
         def fake_api(path, payload, timeout=30):
             self.assertEqual(path, "/v1/h5_open_data")
-            # Picker pages are larger so a catalog root stays cheap.
             self.assertEqual(payload["page_size"], 200)
             return _listing(files)
 
@@ -309,12 +289,10 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertTrue(listing["has_subfolders"])
         folder, first_file = listing["entries"][0], listing["entries"][1]
         self.assertEqual(folder["type"], "dir")
-        # The share API gives no folder count/size: null, never faked.
         self.assertIsNone(folder["size"])
         self.assertIsNone(folder["file_count"])
         self.assertEqual(first_file["type"], "file")
         self.assertEqual(first_file["size"], 10)
-        # No cover/duration in the listing: null, placeholder in UI.
         self.assertIsNone(first_file["thumbnail"])
         self.assertIsNone(first_file["duration"])
         self.assertIsNone(folder["thumbnail"])
@@ -326,7 +304,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
             {"id": "f1", "file_meta": {
                 "type": "FILE", "display_name": "a.mp4", "size": 10,
                 "extension": "mp4", "thumbnail": thumb, "duration": 754}},
-            # Non-http(s) thumbnail values are dropped, never rendered.
             {"id": "f2", "file_meta": {
                 "type": "FILE", "display_name": "b.mp4", "size": 10,
                 "extension": "mp4",
@@ -353,8 +330,8 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
 
         url = SHARE_URL + "&dir_id=dir-00001"
         with patch.object(cs, "_api_post", fake_api):
-            opened = list_picker_entries(url)          # link's own folder
-            root = list_picker_entries(url, dir_id="")  # forced root
+            opened = list_picker_entries(url)
+            root = list_picker_entries(url, dir_id="")
         self.assertEqual(seen_dir_ids, ["dir-00001", ""])
         self.assertEqual(opened["entries"][0]["name"], "inside.mp4")
         self.assertFalse(opened["is_root"])
@@ -370,7 +347,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         selection = {
             "dirs": [{"id": "dir-00001", "name": "1280"}],
             "files": [
-                # Also inside the selected folder: downloaded once.
                 {"id": "f1", "parent_dir_id": "dir-00001",
                  "folder": "1280"},
                 {"id": "f3", "parent_dir_id": "dir-00002",
@@ -393,8 +369,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         self.assertEqual(resolves, ["f1", "f2", "f3"])
 
     def test_selection_bypasses_no_cap_catalog_guard(self):
-        # The selection is the bound: a folder bigger than the
-        # no-cap guard still downloads when explicitly picked.
         files = [_dir("dir-00001", "1280")]
         selection = {"dirs": [{"id": "dir-00001", "name": "1280"}],
                      "files": []}
@@ -464,7 +438,6 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
         with patch.object(cs, "_api_post", fake_api):
             info = CinestreamxzshExtractor().extract_info(SHARE_URL)
         self.assertTrue(info["is_playlist"])
-        # Depth-first: the folder's file comes before root files.
         self.assertEqual([e["title"] for e in info["entries"]],
                          ["c.mp4", "a.mp4", "b.mp4"])
         self.assertEqual(info["entries"][0]["folder"], "Folder")

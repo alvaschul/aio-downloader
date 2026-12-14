@@ -1,24 +1,3 @@
-"""Startup reconciliation tests for orphaned (non-terminal) jobs.
-
-Regression: a container rebuild mid-download killed the job's worker
-process, but the job record persisted in jobs.json as "running". On the
-next boot the record was reloaded verbatim — no worker exists for it
-after a restart, so it sat at "running" forever, holding a parallel
-slot, and cancel could not settle it (there is no process or worker
-thread to signal).
-
-load_jobs() must now reconcile any persisted non-terminal job
-(queued/running/uploading/cancelling) to "error" with the interrupted
-message and a finished_at, persist that, and log each one — while
-leaving terminal jobs byte-identical. Downloads are NOT auto-restarted;
-the user retries, and retry must leave the job's .part file in place so
-yt-dlp can resume it.
-
-All state lives in a temp AIO_DOWNLOADER_DIR set BEFORE video_server is
-imported, since the server binds its tools dir at import time. The
-tests additionally point JOBS_FILE at their own fixture file so they
-are independent of import order across the suite.
-"""
 import copy
 import json
 import os
@@ -30,7 +9,7 @@ _STATE = tempfile.mkdtemp(prefix="aio-reconcile-")
 os.environ["AIO_DOWNLOADER_DIR"] = _STATE
 os.environ.pop("GDRIVE_FOLDER_ID", None)
 
-import video_server  # noqa: E402
+import video_server
 
 
 def _job(jobid, status, **extra):
@@ -99,28 +78,23 @@ class StartupReconcileTests(unittest.TestCase):
         with video_server.JOBS_LOCK:
             jobs = copy.deepcopy(video_server.JOBS)
 
-        # Every non-terminal job: errored, interrupted message, finished_at.
         for jobid in NON_TERMINAL:
             job = jobs[jobid]
             self.assertEqual(job["status"], "error", jobid)
             self.assertEqual(job["message"], video_server.INTERRUPTED_MESSAGE, jobid)
             self.assertTrue(job.get("finished_at"), jobid)
-            # Nothing else about the job was rewritten.
             self.assertEqual(job["url"], fixture[jobid]["url"], jobid)
             self.assertEqual(job["progress"], fixture[jobid]["progress"], jobid)
 
-        # Terminal jobs are byte-identical to the fixture.
         for jobid in TERMINAL:
             self.assertEqual(jobs[jobid], fixture[jobid], jobid)
 
-        # Each reconciled job was logged with its id and previous status.
         logged = "\n".join(logs.output)
         for jobid, status in (("job-queued", "queued"), ("job-running", "running"),
                               ("job-uploading", "uploading"), ("job-cancelling", "cancelling")):
             self.assertIn(jobid, logged)
             self.assertIn(f"'{status}'", logged)
 
-        # The reconciled state was persisted back to jobs.json.
         on_disk = json.loads(self.jobs_path.read_text())
         for jobid in NON_TERMINAL:
             self.assertEqual(on_disk[jobid]["status"], "error", jobid)
@@ -137,7 +111,6 @@ class StartupReconcileTests(unittest.TestCase):
 
         with video_server.JOBS_LOCK:
             self.assertEqual(copy.deepcopy(video_server.JOBS), fixture)
-        # No reconciliation -> no rewrite of the file.
         self.assertEqual(self.jobs_path.read_text(), before)
 
     def test_retry_after_reconcile_leaves_part_file_in_place(self):
@@ -146,7 +119,6 @@ class StartupReconcileTests(unittest.TestCase):
         fixture = self._write_fixture()
         video_server.load_jobs()
 
-        # A partial download left behind by the interrupted job.
         outdir = Path(self.tmp / "out")
         outdir.mkdir()
         part = outdir / "6k7ufogqkw36.mp4.part"
@@ -154,8 +126,6 @@ class StartupReconcileTests(unittest.TestCase):
         with video_server.JOBS_LOCK:
             video_server.JOBS["job-running"]["outdir"] = str(outdir)
 
-        # Stub enqueue so retry cannot start a real download; assert it
-        # is re-queued with the original parameters instead.
         calls = []
         original = video_server.enqueue_download
 
@@ -175,7 +145,6 @@ class StartupReconcileTests(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(calls[0][0], fixture["job-running"]["url"])
         self.assertEqual(calls[0][1].get("outdir"), str(outdir))
-        # The .part is exactly as it was: retry resumes, never restarts.
         self.assertTrue(part.exists())
         self.assertEqual(part.stat().st_size, 4096)
 

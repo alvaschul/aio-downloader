@@ -1,9 +1,8 @@
-"""Queue controls: pause/resume, reorder, bulk retry, clear completed."""
 import os
 import time
 import unittest
 
-import test_parallel_queue as harness  # noqa: F401
+import test_parallel_queue as harness
 from test_parallel_queue import ConcurrencyTracker, _STATE, job_status, wait_for
 
 import drive_settings
@@ -40,7 +39,7 @@ class QueueControlTests(unittest.TestCase):
         self.assertEqual(resp.get_json()["status"], "paused")
         self.assertTrue(wait_for(lambda: job_status(jobid) == "paused"))
         time.sleep(0.4)
-        self.assertEqual(job_status(jobid), "paused")  # not finishing
+        self.assertEqual(job_status(jobid), "paused")
         resp = self.client.post(f"/api/resume/{jobid}")
         self.assertEqual(resp.get_json()["status"], "running")
         self.assertTrue(wait_for(lambda: job_status(jobid) == "done",
@@ -52,7 +51,6 @@ class QueueControlTests(unittest.TestCase):
         third = video_server.enqueue_download("https://example.com/third")
         self.assertTrue(wait_for(lambda: job_status(first) == "running"))
         self.client.post(f"/api/pause/{second}")
-        # third runs before the paused second once first finishes
         self.assertTrue(wait_for(lambda: job_status(third) == "done",
                                  timeout=12))
         self.assertEqual(job_status(second), "queued")
@@ -69,7 +67,6 @@ class QueueControlTests(unittest.TestCase):
         self.assertTrue(resp.get_json()["moved"])
         order = [j for j in resp.get_json()["order"] if j in (a, b)]
         self.assertEqual(order, [b, a])
-        # b now completes before a
         self.assertTrue(wait_for(lambda: job_status(b) == "done", timeout=12))
         self.assertNotEqual(job_status(a), "done")
         self.assertTrue(wait_for(lambda: job_status(a) == "done", timeout=10))

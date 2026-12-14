@@ -1,9 +1,3 @@
-"""Streamrizz.com extractor plugin.
-
-Streamrizz serves videos via a multi-step embed chain that yt-dlp cannot
-resolve natively (no built-in extractor). This plugin resolves the real HLS
-manifest and delegates the actual download to streamrizz.py -> yt-dlp.
-"""
 import os
 import logging
 from typing import Dict, Any, Optional
@@ -32,7 +26,6 @@ class StreamrizzExtractor(BaseExtractor):
         return "best"
 
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        """Resolve the HLS manifest URL for a streamrizz link."""
         try:
             import importlib.util
             spec = importlib.util.spec_from_file_location(
@@ -52,12 +45,6 @@ class StreamrizzExtractor(BaseExtractor):
             return {"error": str(e), "extractor": "streamrizz"}
 
     def download(self, url: str, outdir: str, fmt: str = "best", cookies_path=None, **kwargs) -> tuple[bool, str]:
-        """Download via streamrizz.py's download() (yt-dlp on the resolved m3u8).
-
-        The module is called in-process, not through its CLI: the CLI
-        boundary silently dropped progress_cb, leaving the UI at 0% and the
-        cancel signal with nowhere to go.
-        """
         try:
             import importlib.util
             spec = importlib.util.spec_from_file_location(

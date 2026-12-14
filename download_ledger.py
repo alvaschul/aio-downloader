@@ -1,25 +1,3 @@
-"""Already-downloaded memory for AIO Downloader.
-
-A small SQLite ledger in the state dir recording every file whose
-Drive upload succeeded, so re-grabbing a share/playlist skips files
-that are already in Drive instead of downloading them again (local
-copies auto-delete after upload, so "file exists locally" cannot
-answer this).
-
-Identity is layered, strongest first:
-
-* ``source_key`` — a stable per-source id when the extractor knows
-  one, e.g. ``cinestreamxzsh:<link_id>:<file_id>`` or
-  ``youtube:<video_id>``.
-* ``(name, size)`` — fallback for records backfilled from old job
-  history, where only the uploaded name/size survive.  A name+size
-  match is treated as the same file (the same rule Drive upload
-  idempotency already uses).
-
-The ledger is best-effort: every public function swallows storage
-errors and behaves as "nothing recorded", so a corrupt/locked DB can
-never break a download — worst case a file downloads twice.
-"""
 import os
 import sqlite3
 import threading
@@ -28,7 +6,7 @@ from pathlib import Path
 
 try:
     from aio_platform import tools_dir as _platform_tools_dir
-except Exception:  # pragma: no cover
+except Exception:
     _platform_tools_dir = None
 
 LEDGER_FILENAME = "download-ledger.sqlite3"
@@ -83,7 +61,6 @@ def _now() -> str:
 
 def record(source_key=None, extractor=None, name=None, size=None,
            drive_id=None, drive_link=None, job_id=None) -> bool:
-    """Record one uploaded file. Returns True when stored."""
     if not name:
         return False
     try:
@@ -111,8 +88,6 @@ def record(source_key=None, extractor=None, name=None, size=None,
                      drive_link, job_id, _now()),
                 )
             else:
-                # No stable id: dedupe on (name, size) so backfills and
-                # repeat uploads do not pile up duplicate rows.
                 existing = conn.execute(
                     "SELECT id FROM downloads WHERE name=? AND size IS ?",
                     (name, size),
@@ -141,11 +116,6 @@ def record(source_key=None, extractor=None, name=None, size=None,
 
 
 def lookup(source_key=None, name=None, size=None):
-    """Return the ledger row (dict) for a file, or None.
-
-    Tries the stable source_key first, then the (name, size)
-    fallback used by backfilled records.
-    """
     try:
         with _LOCK, _connect() as conn:
             row = None
@@ -161,9 +131,6 @@ def lookup(source_key=None, name=None, size=None):
                     (name, int(size)),
                 ).fetchone()
             if row is None and name:
-                # Backfilled rows from pre-ledger jobs may not know
-                # their size; a name match against such a row still
-                # means "this file was uploaded before".
                 row = conn.execute(
                     "SELECT * FROM downloads WHERE name=? AND size IS NULL "
                     "ORDER BY downloaded_at DESC LIMIT 1",
@@ -175,9 +142,6 @@ def lookup(source_key=None, name=None, size=None):
 
 
 def lookup_many(items):
-    """Batch lookup. *items*: iterable of dicts with optional
-    source_key/name/size. Returns a list parallel to *items* of
-    row-dict-or-None."""
     items = list(items)
     results = [None] * len(items)
     if not items:
@@ -220,7 +184,6 @@ def lookup_many(items):
 
 
 def forget(source_key=None, name=None, size=None) -> int:
-    """Delete matching rows (proof cleanup / user correction)."""
     try:
         with _LOCK, _connect() as conn:
             if source_key:
@@ -246,15 +209,6 @@ def count() -> int:
 
 
 def backfill_from_jobs(jobs) -> int:
-    """Seed the ledger from historical job records.
-
-    Old jobs only remember what was uploaded (name + Drive id, and
-    size on newer records), not stable source ids — except
-    cinestreamxzsh selection jobs, whose selected file ids pair with
-    uploaded names only loosely.  So backfill records (name, size)
-    identities, which the picker/download skip checks honour as a
-    fallback.  Idempotent; returns how many files were recorded.
-    """
     recorded = 0
     for job in (jobs or {}).values():
         if not isinstance(job, dict) or job.get("status") != "done":

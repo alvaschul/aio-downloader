@@ -1,14 +1,3 @@
-"""Upgrade tests: parallel worker pool and per-job cancel.
-
-The downloader is stubbed: a fake yt-dlp runner that "downloads" for a
-few seconds, reports progress (which is where cancel interrupts), and
-registers a fake process so /api/cancel can terminate it — exactly the
-hooks the real runner uses. No network, no real Drive, no real yt-dlp.
-
-All state (settings.json, jobs.json) lives in a temp AIO_DOWNLOADER_DIR
-set BEFORE video_server is imported, since the server binds its tools
-dir at import time.
-"""
 import json
 import os
 import tempfile
@@ -22,12 +11,11 @@ os.environ["AIO_DOWNLOADER_DIR"] = _STATE
 os.environ.pop("AIO_MAX_PARALLEL", None)
 os.environ.pop("GDRIVE_FOLDER_ID", None)
 
-import drive_settings  # noqa: E402
-import video_server  # noqa: E402
+import drive_settings
+import video_server
 
 
 class FakeProc:
-    """Stands in for the yt-dlp subprocess; terminate() is what cancel calls."""
 
     def __init__(self):
         self.killed = False
@@ -44,7 +32,7 @@ class ConcurrencyTracker:
         self.lock = threading.Lock()
         self.active = 0
         self.max_active = 0
-        self.intervals = {}  # url -> (start, end)
+        self.intervals = {}
 
     def make_fake(self, duration=2.5):
         tracker = self
@@ -63,7 +51,7 @@ class ConcurrencyTracker:
                     if proc.killed:
                         return False, "terminated"
                     if progress_cb:
-                        progress_cb(50.0, None, None)  # raises when cancelled
+                        progress_cb(50.0, None, None)
                     time.sleep(0.05)
                 return True, "Downloaded"
             finally:
@@ -119,13 +107,11 @@ class ParallelQueueTests(unittest.TestCase):
         urls = [f"https://example.com/video{i}" for i in (1, 2, 3)]
         ids = [video_server.enqueue_download(u) for u in urls]
 
-        # All three must be RUNNING at the same time (pool of 3).
         self.assertTrue(
             wait_for(lambda: all(job_status(j) == "running" for j in ids)),
             f"jobs did not all start: {[job_status(j) for j in ids]}",
         )
 
-        # Cancel the middle job through the real API path.
         resp = self.client.post(f"/api/cancel/{ids[1]}")
         self.assertEqual(resp.status_code, 200)
 
@@ -137,13 +123,11 @@ class ParallelQueueTests(unittest.TestCase):
             wait_for(lambda: job_status(ids[0]) == "done" and job_status(ids[2]) == "done"),
             f"survivors did not finish: {[job_status(j) for j in ids]}",
         )
-        # Parallelism proof: all three overlapped in time, peak concurrency 3.
         self.assertEqual(self.tracker.max_active, 3)
         starts = [self.tracker.intervals[u][0] for u in urls]
         ends = [self.tracker.intervals[u][1] for u in urls]
         self.assertLess(max(starts), min(ends))
 
-        # Retry of the cancelled job still works.
         resp = self.client.post(f"/api/retry/{ids[1]}")
         self.assertEqual(resp.status_code, 200)
         new_id = resp.get_json()["new_job_id"]
@@ -162,7 +146,6 @@ class ParallelQueueTests(unittest.TestCase):
         self.assertEqual(drive_settings.load_settings()["max_parallel"], 1)
         with self.assertRaises(ValueError):
             drive_settings.save_settings({"max_parallel": "lots"})
-        # env override wins over settings
         os.environ["AIO_MAX_PARALLEL"] = "1"
         try:
             self.assertEqual(drive_settings.effective_max_parallel(), 1)
@@ -179,5 +162,3 @@ class ParallelQueueTests(unittest.TestCase):
         self.assertEqual(resp.get_json()["max_parallel"], 3)
         self.assertEqual(drive_settings.load_settings()["max_parallel"], 3)
         drive_settings.save_settings({"max_parallel": 2})
-
-

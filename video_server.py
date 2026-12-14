@@ -1,20 +1,4 @@
 #!/usr/bin/env python3
-"""
-AIO Downloader - server and CLI
-Features:
-- Extensible extractor plugin system for site-specific handling
-- yt-dlp downloads (via Python API or subprocess) with resume/retries
-- Format presets: best, 1080p, 720p, 480p, audio (MP3), plus per-site
-  quality rules (settings.json "site_rules") when no format is chosen
-- Parallel download queue: a worker pool (settings "max_parallel",
-  default 2, 1..4) with strictly per-job cancellation
-- Playlist support with an item cap, per-item failure isolation and a
-  download archive so re-runs skip completed items
-- aria2 integration via aria2p RPC (extract direct URLs via yt-dlp then add to aria2)
-- cookies.txt support (per-job upload/path, or a configured default)
-- simple Flask web UI with AJAX polling
-Runs on Termux (Android) and Linux — see aio_platform.py.
-"""
 import os
 import sys
 import uuid
@@ -31,21 +15,18 @@ from datetime import datetime
 from pathlib import Path
 from shutil import which
 
-# Setup logging
 logging.basicConfig(
     level=logging.INFO,
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
 )
 logger = logging.getLogger(__name__)
 
-# Flask import (optional if running CLI-only)
 try:
     from flask import Flask, request, redirect, url_for, jsonify, render_template, send_from_directory
     FLASK_AVAILABLE = True
 except Exception:
     FLASK_AVAILABLE = False
 
-# External libs
 try:
     import yt_dlp as ytdlp_pkg
 except Exception:
@@ -56,24 +37,20 @@ try:
 except Exception:
     aria2p = None
 
-# Extractor system
 try:
     from extractors.registry import ExtractorRegistry
-    import extractors.sites  # Auto-registers extractors
+    import extractors.sites
     EXTRACTORS_AVAILABLE = True
     logger.info("Extractor system loaded successfully")
 except Exception as e:
     EXTRACTORS_AVAILABLE = False
     logger.warning(f"Extractor system not available: {e}")
 
-# yt-dlp browser impersonation (curl_cffi) — shared helper; guarded so a
-# missing extractor package can never take the server down with it.
 try:
     from extractors import impersonation as _impersonation
 except Exception:
     _impersonation = None
 
-# Google Drive auto-upload (destination from local Drive settings)
 try:
     import gdrive_upload as _gdrive_mod
     GDRIVE_AVAILABLE = True
@@ -82,7 +59,6 @@ except Exception as e:
     GDRIVE_AVAILABLE = False
     logger.warning(f"gdrive_upload not available: {e}")
 
-# Catalog filename index for cinestreamxzsh shares
 try:
     import share_index as _share_index
     SHARE_INDEX_AVAILABLE = True
@@ -91,7 +67,6 @@ except Exception as e:
     SHARE_INDEX_AVAILABLE = False
     logger.warning(f"share_index not available: {e}")
 
-# Already-downloaded memory (skip files already in Drive)
 try:
     import download_ledger as _ledger
     LEDGER_AVAILABLE = True
@@ -100,7 +75,6 @@ except Exception as e:
     LEDGER_AVAILABLE = False
     logger.warning(f"download_ledger not available: {e}")
 
-# Local Drive settings (which account/folder uploads use on THIS machine)
 try:
     import drive_settings as _drive_settings
     DRIVE_SETTINGS_AVAILABLE = True
@@ -111,11 +85,6 @@ except Exception as e:
 
 
 def drive_dest_label(folder_override=None):
-    """Display-safe effective Drive destination: {account, folder}.
-
-    Names/IDs only — never token material. Empty strings when Drive is
-    not configured on this machine.
-    """
     label = {"account": "", "folder": ""}
     if not DRIVE_SETTINGS_AVAILABLE:
         return label
@@ -130,7 +99,6 @@ def drive_dest_label(folder_override=None):
 
 
 def drive_settings_view():
-    """Full settings payload for /api/settings (no token contents, ever)."""
     view = {
         "available": bool(DRIVE_SETTINGS_AVAILABLE and GDRIVE_AVAILABLE),
         "drive_account": "",
@@ -156,8 +124,6 @@ def drive_settings_view():
     view["notify_webhook"] = settings.get("notify_webhook", "")
     return view
 
-# Platform layer (Termux vs Linux paths) — falls back to the historical
-# ~/aio-downloader default if the module is somehow unavailable.
 try:
     from aio_platform import is_termux, tools_dir as _platform_tools_dir
     IS_TERMUX = is_termux()
@@ -166,8 +132,6 @@ except Exception:
     _platform_tools_dir = None
 
 HOME = Path.home()
-# Allow non-Termux/shared deployments to select writable locations without
-# changing the default Termux layout.
 if _platform_tools_dir is not None:
     TOOLS_DIR = _platform_tools_dir()
 else:
@@ -177,7 +141,6 @@ GDRIVE_DELETE_LOCAL = os.environ.get("GDRIVE_DELETE_LOCAL", "false").lower() in 
 COOKIES_DIR = TOOLS_DIR / "cookies"
 JOBS_FILE = TOOLS_DIR / "jobs.json"
 STATIC_DIR = TOOLS_DIR / "static"
-# yt-dlp download archive: playlist re-runs skip items already completed.
 ARCHIVE_FILE = TOOLS_DIR / "download-archive.txt"
 
 TOOLS_DIR.mkdir(parents=True, exist_ok=True)
@@ -185,19 +148,11 @@ COOKIES_DIR.mkdir(parents=True, exist_ok=True)
 OUT_DIR.mkdir(parents=True, exist_ok=True)
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 
-# In-memory job store + persistence lock
 JOBS = {}
 JOBS_LOCK = threading.RLock()
 
 
 class JobQueue:
-    """Ordered pending-job queue with reorder + pause-aware picking.
-
-    Workers take the first *runnable* job (queued and not paused);
-    paused-queued jobs keep their place without blocking later jobs.
-    put/get/task_done/empty keep the old queue.Queue surface for
-    callers/tests that drain it.
-    """
 
     def __init__(self):
         self._ids = deque()
@@ -236,11 +191,6 @@ class JobQueue:
             self._cond.notify_all()
 
     def move(self, jobid, direction, is_queued):
-        """Swap *jobid* with the neighbouring queued job.
-
-        direction -1 = earlier, +1 = later. Returns True if moved.
-        Non-queued ids in the deque (stale) are skipped over.
-        """
         with self._cond:
             ids = list(self._ids)
             if jobid not in ids:
@@ -257,11 +207,6 @@ class JobQueue:
             return True
 
     def next_runnable(self, classify, timeout=1.0):
-        """Pop and return the first runnable job id, or None.
-
-        classify(jobid) -> 'run' | 'skip' (keep waiting, e.g. paused)
-        | 'drop' (stale: cancelled/removed/finished).
-        """
         deadline = time.monotonic() + timeout
         with self._cond:
             while True:
@@ -279,32 +224,16 @@ class JobQueue:
 
 
 TASK_QUEUE = JobQueue()
-# Jobs paused while running: their progress callback blocks (and a
-# yt-dlp subprocess is SIGSTOPped) until resumed or cancelled.
 PAUSED_JOBS = set()
 
-# Cancellation support for interactive queue management.
-# CANCEL_EVENTS[jobid] = threading.Event set when the user cancels a running job
-#   (the progress callback raises InterruptedError when set).
-# CANCELLED[jobid] = True is a durable flag that a cancel was requested for a
-#   running job; it is NOT cleared by the per-job finally block, so the final
-#   status decision (cancel wins over a transient kill error) can read it.
-# ACTIVE_PROCS[jobid] = subprocess.Popen so the worker can terminate it on cancel.
 CANCEL_EVENTS = {}
 CANCELLED = set()
 ACTIVE_PROCS = {}
 CANCEL_LOCK = threading.Lock()
 
-# Parallel workers share the output dir, so the post-download upload phase
-# is serialized and each output file is claimed by exactly one job —
-# otherwise two jobs finishing together could both try to upload (or
-# delete) the same new file. CLAIMED_FILES holds resolved paths taken by
-# an upload pass that is still in flight; a pass releases its claims when
-# it ends, so a later job producing the same path uploads it normally.
 UPLOAD_LOCK = threading.Lock()
 CLAIMED_FILES = set()
 
-# aria2 RPC defaults
 ARIA2_HOST = "http://localhost"
 ARIA2_PORT = 6800
 
@@ -316,21 +245,10 @@ def save_jobs():
     except Exception as e:
         logger.error(f"Failed to save jobs: {e}")
 
-# Jobs in these states have no live worker after a restart: the process
-# that owned them is gone, so nothing will ever move them again. Every
-# other status in the store is terminal and is left exactly as saved.
 NON_TERMINAL_STATUSES = ("queued", "running", "uploading", "cancelling", "paused")
 INTERRUPTED_MESSAGE = "Interrupted by server restart — retry resumes from the partial file"
 
 def reconcile_interrupted_jobs():
-    """Mark jobs left non-terminal by a previous server process as errored.
-
-    Job records persist across restarts, but their workers do not: a job
-    saved as queued/running/uploading/cancelling would sit in that state
-    forever, holding a parallel slot, with no process able to finish or
-    cancel it. Downloads are NOT auto-restarted — the user retries
-    manually, and yt-dlp resumes from the .part file left behind.
-    """
     reconciled = 0
     with JOBS_LOCK:
         for jobid, job in JOBS.items():
@@ -363,14 +281,6 @@ def load_jobs():
             logger.error(f"Failed to load jobs: {e}")
 
 def normalize_selection(selection):
-    """Validate a picker selection for storage on a job.
-
-    Only cinestreamxzsh supports selections today; its extractor
-    re-validates and re-reads names/sizes from the share at download
-    time, so what is stored here is just ids plus display hints.
-    Returns None for no/empty selection, raises ValueError if the
-    shape is malformed.
-    """
     if selection is None:
         return None
     if not isinstance(selection, dict):
@@ -430,7 +340,6 @@ def normalize_selection(selection):
 
 
 def url_source_key(url, extractor_key=None):
-    """Stable ledger identity for a plain (non-picker) download URL."""
     if extractor_key == "youtube" or "youtube.com" in (url or "") or "youtu.be" in (url or ""):
         m = re.search(r"(?:v=|youtu\.be/|/shorts/|/live/)([A-Za-z0-9_-]{6,})", url or "")
         if m and "list=" not in (url or ""):
@@ -441,10 +350,8 @@ def url_source_key(url, extractor_key=None):
 def enqueue_download(url, fmt=None, use_aria2=False, cookies_path=None, outdir=None, cf_clearance=None, playlist_cap=None, gdrive_folder=None, selection=None, force=False):
     jobid = str(uuid.uuid4())
 
-    # Format resolution: explicit choice > site rule for the host > default.
     resolved_fmt, fmt_source = resolve_job_format(url, fmt)
 
-    # Detect extractor
     extractor_key = "generic"
     if EXTRACTORS_AVAILABLE:
         try:
@@ -490,7 +397,6 @@ _SIZE_VALUE_RE = r"([\d.]+)\s*(B|KiB|MiB|GiB|TiB)"
 
 
 def _size_value_to_bytes(num, unit):
-    """'927.65' + 'MiB' -> byte count (yt-dlp sizes are 1024-based)."""
     try:
         return int(float(num) * _SIZE_UNIT_BYTES[unit])
     except (KeyError, ValueError):
@@ -498,15 +404,6 @@ def _size_value_to_bytes(num, unit):
 
 
 def _parse_progress(line):
-    """Parse a yt-dlp progress line.
-
-    Returns (percent, speed, downloaded_bytes, total_bytes); each element
-    is None when the line doesn't carry it. yt-dlp prints either
-    "[download]  12.3% of  927.65MiB at  407.74KiB/s" (percent + total -
-    downloaded is derived from the two) or "[download]  12.34MiB at
-    500.00KiB/s" (downloaded so far, total unknown). The aria2-style
-    "1.2MiB/9.3MiB(13%)" fragment form is recognised as well.
-    """
     import re
     m = re.search(r"\[?\s*([\d.]+)\s*%\]?", line)
     pct = float(m.group(1)) if m else None
@@ -534,12 +431,6 @@ def _parse_progress(line):
 
 
 def default_cookies_path():
-    """Configured default cookies.txt, if any.
-
-    Resolution order: $AIO_COOKIES_FILE, then cookies/cookies.txt inside
-    the tools dir, then cookies.txt in the tools dir. A per-job cookies
-    file always wins over this default. Returns a str path or None.
-    """
     env = os.environ.get("AIO_COOKIES_FILE")
     if env and Path(env).expanduser().exists():
         return str(Path(env).expanduser())
@@ -549,9 +440,6 @@ def default_cookies_path():
     return None
 
 
-# Friendly format presets -> (yt-dlp format selector, extra CLI args).
-# Anything not listed here is passed through as a raw yt-dlp selector,
-# which keeps every previously accepted --format value working.
 FORMAT_PRESETS = {
     "best": ("best", []),
     "1080p": ("bestvideo[height<=1080]+bestaudio/best[height<=1080]/best", []),
@@ -562,7 +450,6 @@ FORMAT_PRESETS = {
 
 
 def resolve_format(fmt):
-    """Map a preset name to (selector, extra_args); pass raw selectors through."""
     key = (fmt or "best").strip().lower()
     if key in FORMAT_PRESETS:
         selector, extra = FORMAT_PRESETS[key]
@@ -570,14 +457,10 @@ def resolve_format(fmt):
     return fmt or "best", []
 
 
-# Bare yt-dlp atoms that are valid selectors but not friendly presets.
 _RAW_FORMAT_ATOMS = {"worst", "bestvideo", "bestaudio", "worstvideo", "worstaudio"}
 
 
 def _is_acceptable_rule_value(value):
-    """Site-rule values must be a preset name, a known bare yt-dlp atom,
-    or something that clearly looks like a raw selector (brackets, +, /,
-    , or *). Anything else is almost certainly a typo'd preset name."""
     if not isinstance(value, str):
         return False
     v = value.strip()
@@ -589,13 +472,6 @@ def _is_acceptable_rule_value(value):
 
 
 def resolve_job_format(url, explicit_fmt=None):
-    """Pick a job's format: explicit per-job choice wins, then the
-    site rule for the URL's host, then the global default ('best').
-
-    Returns (format_value, source) where source is 'explicit',
-    'site rule: <host>', or 'default' — shown on the job so the user can
-    see WHY a format was chosen.
-    """
     explicit = (explicit_fmt or "").strip()
     if explicit:
         return explicit, "explicit"
@@ -610,21 +486,6 @@ def resolve_job_format(url, explicit_fmt=None):
 
 
 def _ytdlp_common_args(cookies_path=None, playlist_cap=None):
-    """Shared robustness args for every yt-dlp subprocess download.
-
-    - resume (--continue) + generous retries for flaky networks
-    - parallel fragment downloads
-    - cookies: the per-job file, else the configured default
-    - --js-runtimes node when node is installed (verified fix for
-      YouTube's "confirm you're not a bot" wall, Nov 2026)
-    - --impersonate chrome when curl_cffi is installed (fix for
-      Cloudflare's TLS-fingerprint anti-bot 403, Dec 2026); silently
-      omitted when curl_cffi is missing so jobs degrade to plain
-      attempts instead of crashing
-    - playlist mode (only when a cap is set): stop after N items, keep
-      going past per-item failures, and record completed items in the
-      download archive so re-runs skip them
-    """
     args = ["--socket-timeout", "30", "--continue",
             "--retries", "10", "--fragment-retries", "10",
             "--concurrent-fragments", "4"]
@@ -646,7 +507,6 @@ _ITEM_RE = re.compile(r"Downloading item (\d+) of (\d+)")
 
 
 def _stream_ytdlp(cmd, progress_cb=None, on_proc=None, on_item=None, label="yt-dlp"):
-    """Run a yt-dlp subprocess, streaming progress/item callbacks."""
     import subprocess
     try:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -686,7 +546,6 @@ def _stream_ytdlp(cmd, progress_cb=None, on_proc=None, on_item=None, label="yt-d
 
 
 def _ytdlp_flat_playlist(url, cookies_path=None):
-    """yt-dlp flat playlist extraction -> parsed JSON dict."""
     import subprocess
     cmd = ["yt-dlp", "--flat-playlist", "--dump-single-json",
            "--no-warnings", "--socket-timeout", "30"]
@@ -730,14 +589,6 @@ def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None
     return ok, msg
 
 def maybe_upload(jobid):
-    """After a successful download, auto-upload the output file(s) to the
-    Nagato Uploads Drive folder. Finds files in the job's outdir modified
-    since the job started — videos AND images (galleries). Uploads every
-    candidate (oldest first so multi-file jobs keep their order). Records
-    the result on the job so the UI can show it. On a CONFIRMED successful
-    upload, the local file is deleted (Drive becomes the persistent store).
-    Runs best-effort — never fails the job, and never deletes unless the
-    upload succeeded."""
     if not GDRIVE_AVAILABLE:
         return
     with JOBS_LOCK:
@@ -752,7 +603,6 @@ def maybe_upload(jobid):
         start_ts = _dt.strptime(started, "%Y-%m-%d %H:%M:%S.%f") if started else None
     except Exception:
         start_ts = None
-    # candidate output files: videos + images (photo-album extractors)
     candidates = []
     try:
         for fn in os.listdir(outdir):
@@ -768,13 +618,9 @@ def maybe_upload(jobid):
                     continue
                 previous = before_files.get(str(fp))
                 if before_files is not None:
-                    # Include newly-created files and files overwritten by the
-                    # current download; ignore unrelated pre-existing assets.
                     if previous == signature:
                         continue
                 elif start_ts and mtime < start_ts:
-                    # Backward-compatible fallback for jobs created before
-                    # before_files was introduced.
                     continue
                 candidates.append((mtime, fp))
     except Exception as e:
@@ -782,10 +628,7 @@ def maybe_upload(jobid):
         return
     if not candidates:
         return
-    # oldest first -> multi-file jobs upload in creation order
     candidates.sort()
-    # Claim this job's files before uploading: with parallel workers, a
-    # file another job already claimed belongs to that job's upload pass.
     with JOBS_LOCK:
         claimed_now = []
         for _, fp in candidates:
@@ -796,9 +639,6 @@ def maybe_upload(jobid):
     total_candidates = len(candidates)
     candidates = [(m, fp) for (m, fp) in candidates if fp in claimed_now]
     if not candidates:
-        # Every candidate is claimed by another job's in-flight upload
-        # pass. That pass owns the upload — but never skip silently:
-        # leave a trace in the log and on this job's record.
         logger.warning(
             f"Auto-upload for job {jobid}: skipped — all "
             f"{total_candidates} candidate file(s) already claimed by "
@@ -814,7 +654,7 @@ def maybe_upload(jobid):
                 save_jobs()
         return
     try:
-        uploaded = []   # [{id, name, link}]
+        uploaded = []
         errors = []
         deleted_local = False
         completed = [target for _, target in candidates]
@@ -863,7 +703,6 @@ def maybe_upload(jobid):
                     if len(uploaded) == 1:
                         j["gdrive"] = uploaded[0]
                     else:
-                        # batch: keep first link top-level for simple UI use
                         j["gdrive"] = {
                             "count": len(uploaded),
                             "link": uploaded[0].get("link"),
@@ -874,22 +713,12 @@ def maybe_upload(jobid):
                     j["gdrive_error"] = "; ".join(errors)[:200]
                 save_jobs()
     finally:
-        # Claims exist only to stop two CONCURRENT passes taking the same
-        # file. Release this pass's claims however it ended — success,
-        # upload errors, or an exception — so the next job that produces
-        # the same output path gets its own upload pass.
         with JOBS_LOCK:
             for fp in claimed_now:
                 CLAIMED_FILES.discard(str(fp))
 
 def _download_playlist_selection(jobid, job, entries, outdir, fmt,
                                  cookies, use_aria2, force, progress_cb):
-    """Download exactly the picker-selected YouTube entries.
-
-    Per-entry failure isolation (one bad video does not stop the
-    rest), ledger skips for entries already in Drive, and a
-    file_sources map so uploads record youtube:<id> identities.
-    """
     total = len(entries)
     downloaded = 0
     skipped = 0
@@ -980,11 +809,7 @@ def process_job(jobid):
         }
         save_jobs()
 
-    # Progress callback updates the in-memory job live
     def _cb(pct, speed, err, downloaded=None, total=None):
-        # Pause: block here (download stalls between chunks; a yt-dlp
-        # subprocess is also SIGSTOPped by the pause endpoint) until
-        # resumed. Cancel still interrupts a paused job.
         while True:
             with CANCEL_LOCK:
                 ev = CANCEL_EVENTS.get(jobid)
@@ -1009,7 +834,6 @@ def process_job(jobid):
                     JOBS[jobid]["message"] = err[:200]
                 save_jobs()
 
-    # Playlist progress: yt-dlp announces "Downloading item X of Y" per entry
     def _item_cb(current, total):
         with JOBS_LOCK:
             if jobid in JOBS:
@@ -1019,9 +843,6 @@ def process_job(jobid):
 
     force = bool(job.get("force_redownload"))
     extractor_key = job.get("extractor", "generic")
-    # Plain paste-and-go skip: a single known URL already in Drive is
-    # not downloaded again (picker/cinestream jobs skip per file
-    # inside the extractor instead).
     if (LEDGER_AVAILABLE and not force and not selection
             and extractor_key != "cinestreamxzsh" and not playlist_cap):
         known = _ledger.lookup(
@@ -1075,9 +896,6 @@ def process_job(jobid):
                 save_jobs()
         return
 
-    # Route any registered site extractor (except generic fallback) through its
-    # own download() — e.g. streamrizz (custom HLS resolver) or playmogo (reports
-    # unsupported with a truthful reason instead of a raw yt-dlp 403).
     if extractor_key not in ("generic",) and EXTRACTORS_AVAILABLE:
         try:
             extractor = ExtractorRegistry.find_extractor(url)
@@ -1155,8 +973,6 @@ def process_job(jobid):
             CANCEL_EVENTS.pop(jobid, None)
             ACTIVE_PROCS.pop(jobid, None)
 
-    # If the user requested cancellation while this job ran, report cancelled
-    # rather than letting the short-lived failure (e.g. process killed) win.
     with CANCEL_LOCK:
         was_cancelled = jobid in CANCELLED
     if was_cancelled:
@@ -1208,15 +1024,9 @@ def _signal_proc(jobid, sig):
 
 
 def worker():
-    """One worker of the download pool. Workers are interchangeable: each
-    pulls job ids from the shared queue and runs process_job(). Cancel
-    state is keyed by job id (CANCEL_EVENTS / CANCELLED / ACTIVE_PROCS),
-    so a worker only ever touches its own job's process — cancelling one
-    job cannot disturb another worker's download."""
     global _ACTIVE_WORKERS
     try:
         while True:
-            # Pool shrink: surplus workers exit instead of taking new jobs.
             with WORKER_LOCK:
                 if _ACTIVE_WORKERS > _workers_wanted():
                     return
@@ -1242,10 +1052,6 @@ def worker():
             _ACTIVE_WORKERS -= 1
 
 
-# Worker-pool bookkeeping. The pool size is a live setting (max_parallel,
-# default 2, clamped 1..4; $AIO_MAX_PARALLEL overrides): ensure_workers()
-# grows the pool immediately; shrinking takes effect as surplus workers
-# finish their current job and exit (see worker()).
 WORKER_LOCK = threading.Lock()
 _ACTIVE_WORKERS = 0
 
@@ -1264,7 +1070,6 @@ def _workers_wanted():
 
 
 def ensure_workers():
-    """Start workers until the pool reaches the configured size."""
     global _ACTIVE_WORKERS
     with WORKER_LOCK:
         wanted = _workers_wanted()
@@ -1275,13 +1080,6 @@ def ensure_workers():
             )
             thread.start()
 
-
-# --- Job-done webhook notifications -------------------------------------
-# A tiny watcher thread notices jobs reaching done/error and POSTs a
-# JSON payload to the configured webhook URL (settings
-# "notify_webhook", empty = off). Watching centrally covers every
-# completion path (extractor, yt-dlp, skip) without touching them.
-# Browser notifications are handled client-side from the same poll.
 
 def _webhook_payload(job):
     gdrive = job.get("gdrive") or {}
@@ -1311,14 +1109,6 @@ def _post_webhook(webhook_url, payload):
 
 
 def _check_job_notifications(prev_statuses, since=None):
-    """Fire webhooks for jobs that just reached done/error.
-
-    *prev_statuses* is the watcher's memory (jobid -> status); the
-    updated memory is returned. Jobs already terminal when the
-    watcher started never fire (no replay of history), but a job
-    created after *since* that finishes between two polls — first
-    seen already terminal — still fires.
-    """
     webhook_url = ""
     if DRIVE_SETTINGS_AVAILABLE:
         try:
@@ -1357,7 +1147,6 @@ def _webhook_watcher():
             pass
 
 
-# Start the background worker pool
 ensure_workers()
 threading.Thread(target=_webhook_watcher, daemon=True,
                  name="aio-webhook-watcher").start()
@@ -1371,19 +1160,14 @@ if LEDGER_AVAILABLE:
     except Exception as e:
         logger.warning(f"Ledger backfill failed: {e}")
 
-# Flask routes and simple static site
 if FLASK_AVAILABLE:
     app = Flask(__name__, static_folder=str(STATIC_DIR), template_folder=str(STATIC_DIR))
 
     @app.route("/")
     def index():
-        # Serves static/index.html
         return send_from_directory(str(STATIC_DIR), "index.html")
 
     def _pwa_asset(filename, mimetype):
-        # PWA assets ship with the code; the state dir's static/ is a
-        # symlink to them in the container, but fall back to the
-        # checkout's static/ so a bare state dir still serves them.
         for base in (STATIC_DIR, Path(__file__).resolve().parent / "static"):
             if (base / filename).is_file():
                 return send_from_directory(str(base), filename,
@@ -1397,7 +1181,6 @@ if FLASK_AVAILABLE:
 
     @app.route("/sw.js")
     def pwa_service_worker():
-        # Served from the root so its scope covers the whole app.
         resp = _pwa_asset("sw.js", "application/javascript")
         if hasattr(resp, "headers"):
             resp.headers["Service-Worker-Allowed"] = "/"
@@ -1405,8 +1188,6 @@ if FLASK_AVAILABLE:
         return resp
 
     def _pwa_icon(filename):
-        # Icons are base64-embedded in pwa_icons.py (the repo push
-        # path is UTF-8-only); a real file in static/ wins if present.
         for base in (STATIC_DIR, Path(__file__).resolve().parent / "static"):
             if (base / filename).is_file():
                 return send_from_directory(str(base), filename,
@@ -1434,7 +1215,6 @@ if FLASK_AVAILABLE:
     @app.route("/api/download", methods=["POST"])
     def api_download():
         use_aria2 = request.form.get("use_aria2", "false").lower() in ("1", "true", "yes", "on")
-        # Empty/missing format = no explicit choice: site rules apply.
         fmt = (request.form.get("format") or "").strip() or None
         url = request.form.get("url")
         cf_clearance = request.form.get("cf_clearance")
@@ -1446,7 +1226,6 @@ if FLASK_AVAILABLE:
         if url:
             urls = [url]
         elif urls_field:
-            # Accept newline, comma, or whitespace separated links
             urls = [u.strip() for u in re.split(r"[\n,]+|\s+", urls_field) if u.strip()]
         else:
             urls = []
@@ -1482,7 +1261,6 @@ if FLASK_AVAILABLE:
             f.save(str(cookies_path))
             cookies_file = str(cookies_path)
         else:
-            # optionally accept a path string
             cookies_path_field = request.form.get("cookies")
             if cookies_path_field:
                 cookies_file = cookies_path_field
@@ -1536,12 +1314,11 @@ if FLASK_AVAILABLE:
         except ValueError as e:
             return jsonify({"error": str(e)}), 400
         if "max_parallel" in updates:
-            ensure_workers()  # growing the pool takes effect immediately
+            ensure_workers()
         return jsonify(drive_settings_view())
 
     @app.route("/api/drive/folders", methods=["GET"])
     def api_drive_folders():
-        """Folders in the active Drive account, for the folder picker."""
         if not GDRIVE_AVAILABLE:
             return jsonify({"available": False, "folders": [],
                             "default": ""})
@@ -1591,9 +1368,6 @@ if FLASK_AVAILABLE:
             job = JOBS.get(jobid)
             if not job:
                 return jsonify({"error": "job not found"}), 404
-            # enqueue a fresh job with same parameters; re-run format
-            # resolution from the ORIGINAL request (jobs saved before
-            # format_requested existed fall back to their resolved format)
             orig_fmt = job.get("format_requested") if "format_requested" in job else job.get("format")
             newjid = enqueue_download(job["url"], fmt=orig_fmt, use_aria2=job.get("use_aria2"), cookies_path=job.get("cookies"), outdir=job.get("outdir"), cf_clearance=job.get("cf_clearance"), playlist_cap=job.get("playlist_cap"), gdrive_folder=job.get("gdrive_folder"), selection=job.get("selection"), force=bool(job.get("force_redownload")))
             return jsonify({"new_job_id": newjid})
@@ -1604,14 +1378,13 @@ if FLASK_AVAILABLE:
             job = JOBS.get(jobid)
             if not job:
                 return jsonify({"error": "job not found"}), 404
-            # queued -> mark cancelled directly; running -> signal + kill process
             if job["status"] == "queued":
                 job["status"] = "cancelled"
                 job["message"] = "Cancelled by user"
                 job["finished_at"] = str(datetime.utcnow())
                 save_jobs()
                 with CANCEL_LOCK:
-                    CANCEL_EVENTS[jobid] = threading.Event()  # picked up by worker
+                    CANCEL_EVENTS[jobid] = threading.Event()
                     CANCELLED.add(jobid)
                 return jsonify({"status": "cancelled"})
             if job["status"] in ("running", "paused"):
@@ -1620,8 +1393,6 @@ if FLASK_AVAILABLE:
                     CANCELLED.add(jobid)
                     PAUSED_JOBS.discard(jobid)
                     proc = ACTIVE_PROCS.get(jobid)
-                # A SIGSTOPped process must be continued before it can
-                # act on SIGTERM.
                 _signal_proc(jobid, signal.SIGCONT)
                 if proc and proc.poll() is None:
                     try:
@@ -1631,7 +1402,6 @@ if FLASK_AVAILABLE:
                 job["message"] = "Cancelling..."
                 save_jobs()
                 return jsonify({"status": "cancelling"})
-            # already finished/errored/cancelled
             return jsonify({"status": job["status"]})
 
     @app.route("/api/pause/<jobid>", methods=["POST"])
@@ -1763,23 +1533,22 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/extractors", methods=["GET"])
     def api_extractors():
-        """List all available extractors and supported sites."""
         if not EXTRACTORS_AVAILABLE:
             return jsonify({
                 "error": "Extractor system not available",
                 "extractors": {}
             })
-        
+
         try:
             extractors_info = ExtractorRegistry.list_extractors()
             supported_domains = ExtractorRegistry.get_supported_domains()
-            
+
             result = {
                 "total_extractors": len(extractors_info),
                 "total_domains": len(supported_domains),
                 "extractors": {}
             }
-            
+
             for key, info in extractors_info.items():
                 result["extractors"][key] = {
                     "name": info.name,
@@ -1789,7 +1558,7 @@ if FLASK_AVAILABLE:
                     "supports_live": info.supports_live,
                     "description": info.description,
                 }
-            
+
             result["supported_domains"] = sorted(supported_domains)
             return jsonify(result)
         except Exception as e:
@@ -1798,15 +1567,6 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/share/list", methods=["POST"])
     def api_share_list():
-        """List one directory of a cinestreamxzsh share for the picker.
-
-        Body: {"url": share link, "dir_id": optional folder to open}.
-        Omitting dir_id lists the link's own directory (its dir_id if
-        it has one, else the share root); dir_id "" forces the root.
-        Folder counts/sizes are not in the share API, so folder
-        entries carry nulls until that folder is listed — the direct_*
-        totals describe the directory being returned.
-        """
         data = request.get_json(silent=True) or {}
         url = data.get("url") or request.form.get("url")
         if not url:
@@ -1854,7 +1614,6 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/share/index", methods=["GET", "POST"])
     def api_share_index():
-        """Catalog index status (GET) / start-or-resume build (POST)."""
         if not SHARE_INDEX_AVAILABLE:
             return jsonify({"error": "share index not available"}), 500
         data = request.get_json(silent=True) or {}
@@ -1888,7 +1647,6 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/share/search", methods=["GET", "POST"])
     def api_share_search():
-        """Search filenames across the whole indexed share."""
         if not SHARE_INDEX_AVAILABLE:
             return jsonify({"error": "share index not available"}), 500
         data = request.get_json(silent=True) or {}
@@ -1915,12 +1673,6 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/playlist/list", methods=["POST"])
     def api_playlist_list():
-        """List a YouTube playlist's entries for the picker.
-
-        Flat extraction only (title/thumbnail/duration — sizes are
-        not known without resolving every entry, so none are faked).
-        Cookies from the well apply when sent as cookies_text.
-        """
         data = request.get_json(silent=True) or {}
         url = data.get("url") or request.form.get("url")
         if not url:
@@ -1980,18 +1732,17 @@ if FLASK_AVAILABLE:
 
     @app.route("/api/detect", methods=["POST"])
     def api_detect():
-        """Detect which extractor will handle a given URL."""
         url = request.json.get("url") if request.is_json else request.form.get("url")
-        
+
         if not url:
             return jsonify({"error": "missing url"}), 400
-        
+
         if not EXTRACTORS_AVAILABLE:
             return jsonify({
                 "error": "Extractor system not available",
                 "extractor": None
             })
-        
+
         try:
             extractor = ExtractorRegistry.find_extractor(url)
             if extractor:
@@ -2012,7 +1763,6 @@ if FLASK_AVAILABLE:
             logger.error(f"Error detecting extractor: {e}")
             return jsonify({"error": str(e)}), 500
 
-# CLI entrypoint
 def cli_main():
     parser = argparse.ArgumentParser(prog="video_server.py")
     parser.add_argument("--serve", action="store_true", help="Run web UI")
@@ -2039,7 +1789,6 @@ def cli_main():
         url = " ".join(args.download)
         jid = enqueue_download(url, fmt=args.format, use_aria2=args.use_aria2, cookies_path=args.cookies, outdir=OUT_DIR, playlist_cap=args.playlist_cap, gdrive_folder=args.folder)
         print("Enqueued job:", jid)
-        # Wait for completion (optional)
         print("Waiting for job to finish (polling)...")
         while True:
             with JOBS_LOCK:
@@ -2061,7 +1810,7 @@ def cli_main():
         if not EXTRACTORS_AVAILABLE:
             print("Extractor system not available")
             sys.exit(1)
-        
+
         try:
             extractors_info = ExtractorRegistry.list_extractors()
             print("\n=== Available Extractors ===\n")
@@ -2080,7 +1829,7 @@ def cli_main():
         if not EXTRACTORS_AVAILABLE:
             print("Extractor system not available")
             sys.exit(1)
-        
+
         try:
             extractor = ExtractorRegistry.find_extractor(args.detect)
             if extractor:

@@ -1,8 +1,7 @@
-"""Job-done notification tests: webhook setting + watcher logic."""
 import unittest
 from unittest.mock import patch
 
-import test_parallel_queue as harness  # noqa: F401
+import test_parallel_queue as harness
 from test_parallel_queue import _STATE
 import os
 
@@ -50,7 +49,7 @@ class WebhookTests(unittest.TestCase):
                           lambda url, payload: sent.append((url, payload))):
             prev = video_server._check_job_notifications(
                 {"j1": "running", "j2": "done"})
-            self.assertEqual(sent, [])  # nothing transitioned yet
+            self.assertEqual(sent, [])
             with video_server.JOBS_LOCK:
                 video_server.JOBS["j1"]["status"] = "done"
                 video_server.JOBS["j1"]["gdrive"] = {
@@ -61,7 +60,6 @@ class WebhookTests(unittest.TestCase):
             self.assertEqual(url, "https://example.com/hook")
             self.assertEqual(payload["status"], "done")
             self.assertEqual(payload["drive_link"], "https://drive.example/f")
-            # No re-fire while it stays done.
             video_server._check_job_notifications(prev)
             self.assertEqual(len(sent), 1)
 

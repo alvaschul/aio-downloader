@@ -1,16 +1,3 @@
-"""Pinterest extractor plugin for AIO Downloader.
-
-pin.it shortlinks + pinterest.com pins. yt-dlp only handles VIDEO pins and
-fails with "No video formats found" on image pins. Resolution chain:
-
-1. pin.it/<code> -> pin id: run yt-dlp once and regex the id out of its
-   error/verbose output ("[Pinterest] <id>:"). yt-dlp's session handling gets
-   the real /sent/?invite_code= redirect that plain curl never sees (server
-   returns pinterest.com home for datacenter IPs).
-2. pinterest.com/pin/<id> -> image: gallery-dl downloads the best asset
-   (/originals/ full-res JPEG). Works for single pins and multi-image pins.
-3. If gallery-dl yields nothing the pin is likely a real video -> yt-dlp.
-"""
 import os
 import re
 import logging
@@ -27,7 +14,6 @@ GALLERY_DL = "/root/.local/bin/gallery-dl"
 
 
 def _parse_progress(line):
-    """Parse a yt-dlp ``[download]`` line into (percent|None, speed|None)."""
     if "[download]" not in line or "%" not in line:
         return None, None
     pct_match = re.search(r"([\d.]+)\s*%", line)
@@ -37,13 +23,6 @@ def _parse_progress(line):
 
 
 def _run_streaming(command, timeout=900, line_cb=None):
-    """Run a command streaming merged output line by line.
-
-    Returns (returncode, lines, timed_out). A watchdog enforces the overall
-    timeout even if the child goes silent. InterruptedError raised by
-    line_cb (the server's cancel signal, via progress_cb) kills the child
-    and propagates.
-    """
     proc = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
@@ -99,7 +78,6 @@ class PinterestExtractor(BaseExtractor):
 
     @staticmethod
     def _resolve_pin_id(url: str) -> str | None:
-        """Direct pin URLs carry the id; shortcodes need a yt-dlp probe."""
         m = re.search(r"/pin/(?:[\w-]+--)?(\d{10,})", url)
         if m:
             return m.group(1)
@@ -132,19 +110,12 @@ class PinterestExtractor(BaseExtractor):
 
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies=None, progress_cb=None, **kwargs):
-        """gallery-dl first (images, /originals/ quality); video fallback yt-dlp."""
         try:
             os.makedirs(outdir, exist_ok=True)
 
-            # 1. Resolve to a canonical pin id (needed because gallery-dl
-            #    cannot expand pin.it shortcodes from datacenter IPs).
             pin_id = self._resolve_pin_id(url)
             target = (f"https://www.pinterest.com/pin/{pin_id}/" if pin_id else url)
 
-            # 2. Download with gallery-dl, flatten its nested output dirs.
-            #    Streamed (not capture_output) so the cancel signal carried
-            #    by progress_cb stays live during the run; gallery-dl emits
-            #    no percentages, so progress is reported as a file count.
             before = set(os.listdir(outdir))
             before_paths = {
                 os.path.join(root, fn)
@@ -188,8 +159,6 @@ class PinterestExtractor(BaseExtractor):
                 more = f" (+{len(new_files)-3} more)" if len(new_files) > 3 else ""
                 return True, f"downloaded via gallery-dl: {names}{more}"
 
-            # 3. No image assets -> try as a video pin via yt-dlp, streamed
-            #    so progress and cancel work like the plain yt-dlp path.
             def _video_line(line):
                 if progress_cb:
                     pct, speed = _parse_progress(line)

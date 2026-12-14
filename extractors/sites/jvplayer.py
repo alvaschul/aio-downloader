@@ -1,5 +1,3 @@
-"""jvplayer.org extractor."""
-
 from typing import Any, Dict, Optional
 
 from ..base import BaseExtractor, ExtractorInfo

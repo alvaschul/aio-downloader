@@ -1,13 +1,7 @@
-"""Upgrade tests: per-site quality rules (resolution order, host
-matching, settings round-trip, API validation).
-
-Shares the stubbed-downloader harness from test_parallel_queue (which
-also sets up the temp state dir and imports video_server first).
-"""
 import os
 import unittest
 
-import test_parallel_queue as harness  # noqa: F401  (sets env, imports server)
+import test_parallel_queue as harness
 from test_parallel_queue import ConcurrencyTracker, _STATE
 
 import drive_settings
@@ -21,7 +15,6 @@ class SiteRuleTests(unittest.TestCase):
 
     def setUp(self):
         os.environ["AIO_DOWNLOADER_DIR"] = _STATE
-        # Instant fake downloader: these tests only care about resolution.
         tracker = ConcurrencyTracker()
         fake = tracker.make_fake(duration=0.05)
         self._real_dl = video_server.run_yt_dlp_download
@@ -42,7 +35,6 @@ class SiteRuleTests(unittest.TestCase):
         self.assertEqual((value, host), ("720p", "youtube.com"))
         value, host = drive_settings.match_site_rule("https://vt.tiktok.com/abc/")
         self.assertEqual((value, host), ("best", "tiktok.com"))
-        # a lookalike host must NOT match
         value, host = drive_settings.match_site_rule("https://notyoutube.com/watch")
         self.assertIsNone(value)
 
@@ -73,16 +65,13 @@ class SiteRuleTests(unittest.TestCase):
             drive_settings.save_settings({"site_rules": {"ok.com": ""}})
 
     def test_settings_api_validates_rule_values(self):
-        # typo'd preset name -> 400
         resp = self.client.post("/api/settings",
                                 json={"site_rules": {"youtube.com": "720"}})
         self.assertEqual(resp.status_code, 400)
-        # preset -> 200, and visible in the view
         resp = self.client.post("/api/settings",
                                 json={"site_rules": {"youtube.com": "720p"}})
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.get_json()["site_rules"], {"youtube.com": "720p"})
-        # raw yt-dlp selector -> 200 (existing passthrough convention)
         raw = "bestvideo[height<=480]+bestaudio/best"
         resp = self.client.post("/api/settings",
                                 json={"site_rules": {"youtube.com": raw}})

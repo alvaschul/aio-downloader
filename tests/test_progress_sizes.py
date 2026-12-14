@@ -1,16 +1,3 @@
-"""Download-size reporting: progress parsers and the job record.
-
-Both progress parsers (video_server's, and the _videq family's local one)
-must surface byte counts alongside percent/speed: total + derived
-downloaded for "% of X" lines, downloaded-only for percent-less lines,
-nothing for unrelated output. And a streamed fake download driven through
-the real process_job must leave size_downloaded/size_total populated on
-the job record (the UI renders them next to the speed).
-
-All server state lives in a temp AIO_DOWNLOADER_DIR set BEFORE
-video_server is imported; the Drive layer is faked exactly like
-tests/test_upload_claims.py does it.
-"""
 import os
 import tempfile
 import unittest
@@ -21,8 +8,8 @@ _STATE = tempfile.mkdtemp(prefix="aio-sizes-")
 os.environ["AIO_DOWNLOADER_DIR"] = _STATE
 os.environ.pop("GDRIVE_FOLDER_ID", None)
 
-import video_server  # noqa: E402
-from extractors.sites import _videq  # noqa: E402
+import video_server
+from extractors.sites import _videq
 
 MIB = 1024 ** 2
 TOTAL_927 = int(927.65 * MIB)
@@ -98,9 +85,6 @@ class VideqProgressParserTests(unittest.TestCase):
 
 
 class _FakeYtdlp:
-    """A throwaway ``yt-dlp`` executable placed first on PATH (same trick
-    as tests/test_videq_extractors.py): prints canned progress lines and
-    materialises the file named by the -o template."""
 
     SCRIPT = """#!/bin/sh
 out=""
@@ -137,7 +121,7 @@ class JobRecordSizeTests(unittest.TestCase):
             jobid = video_server.enqueue_download(
                 "https://example.com/video", outdir=outdir)
             try:
-                video_server.TASK_QUEUE.get_nowait()  # driven directly below
+                video_server.TASK_QUEUE.get_nowait()
             except Exception:
                 pass
             try:

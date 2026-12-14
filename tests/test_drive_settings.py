@@ -1,9 +1,3 @@
-"""Drive settings tests — FAKE Drive service only.
-
-No real Google credentials are used and no real Drive upload happens:
-get_service is replaced with fakes keyed by account name, and all state
-(settings.json, account token files) lives in a temp AIO_DOWNLOADER_DIR.
-"""
 import json
 import os
 import tempfile
@@ -29,7 +23,6 @@ class FakeRequest:
 
 
 class FakeFiles:
-    """Minimal Drive files() fake: folders by name/id, uploads recorded."""
 
     def __init__(self, label):
         self.label = label
@@ -43,13 +36,11 @@ class FakeFiles:
         return f"{prefix}-{self.label}-{self._seq}"
 
     def list(self, q=None, fields=None, pageSize=None):
-        # folder lookup by name (find-or-create path)
         if "mimeType = 'application/vnd.google-apps.folder'" in (q or ""):
             name = q.split("name = '", 1)[1].split("'", 1)[0].replace("\\'", "'")
             fid = self.folders_by_name.get(name)
             files = [{"id": fid, "name": name}] if fid else []
             return FakeRequest({"files": files})
-        # upload idempotency lookup by file name
         name = q.split("name = '", 1)[1].split("'", 1)[0].replace("\\'", "'")
         matches = [u for u in self.uploads if u["name"] == name]
         return FakeRequest({"files": matches[:1]})
@@ -130,7 +121,6 @@ class DriveSettingsTests(unittest.TestCase):
             drive_settings.save_account_email(name, email)
         self.services[name] = FakeService(name)
 
-    # --- account routing -------------------------------------------------
 
     def test_two_accounts_route_to_active_and_switch(self):
         self.add_account_file("work", "work@example.com")
@@ -158,8 +148,6 @@ class DriveSettingsTests(unittest.TestCase):
         self.assertEqual(result["service"], "personal")
 
     def test_single_local_account_is_used_automatically(self):
-        # A token that already exists on this machine at the historical
-        # path is that machine's "local" account — nothing is bundled.
         legacy = self.state / ".runtime" / "google_token.json"
         legacy.parent.mkdir(parents=True)
         legacy.write_text(json.dumps({"token": "fake", "refresh_token": "fake"}))
@@ -175,7 +163,6 @@ class DriveSettingsTests(unittest.TestCase):
         self.assertEqual(drive_settings.list_accounts(), [])
         self.assertEqual(drive_settings.active_account_name(), "")
 
-    # --- folder resolution ----------------------------------------------
 
     def test_folder_by_name_is_found_or_created(self):
         self.add_account_file("work")
@@ -184,7 +171,6 @@ class DriveSettingsTests(unittest.TestCase):
 
         folder_id = gdrive_upload.resolve_folder_id(service)
         self.assertEqual(service._files.folders_by_name["My Uploads"], folder_id)
-        # second resolve reuses the same folder (no duplicate create)
         self.assertEqual(gdrive_upload.resolve_folder_id(service), folder_id)
         self.assertEqual(len(service._files.folders_by_id), 1)
 
@@ -219,7 +205,6 @@ class DriveSettingsTests(unittest.TestCase):
         override_id = self.services["work"]._files.folders_by_name["Override Folder"]
         self.assertEqual(upload["parents"], [override_id])
 
-    # --- legacy behaviour with no settings -------------------------------
 
     def test_settings_absent_falls_back_to_env_folder_id(self):
         self.assertFalse(drive_settings.settings_path().exists())
@@ -229,7 +214,6 @@ class DriveSettingsTests(unittest.TestCase):
                           "notify_webhook": ""})
         os.environ["GDRIVE_FOLDER_ID"] = "env-folder-id"
         service = FakeService("any")
-        # env value is returned untouched, without touching the service
         self.assertEqual(gdrive_upload.resolve_folder_id(service), "env-folder-id")
 
     def test_no_destination_configured_disables_upload(self):
@@ -239,7 +223,6 @@ class DriveSettingsTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("auto-upload disabled", err)
 
-    # --- settings store validation ---------------------------------------
 
     def test_save_settings_rejects_unknown_account(self):
         with self.assertRaises(ValueError):
@@ -252,7 +235,7 @@ class DriveSettingsTests(unittest.TestCase):
         for entry in view_accounts:
             dumped = json.dumps(entry)
             self.assertNotIn("refresh_token", dumped)
-            self.assertNotIn('"fake"', dumped)  # token file contents stay private
+            self.assertNotIn('"fake"', dumped)
 
 
 if __name__ == "__main__":

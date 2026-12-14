@@ -1,15 +1,3 @@
-"""
-Instagram extractor.
-
-Videos and reels go through yt-dlp. Photo posts and carousels have no
-video for yt-dlp to take — it refuses them with a "no video" error
-("There is no video in this post", "No video formats found!", ...) —
-so those fall through to gallery-dl, which downloads the
-image files (all of them, for carousels). This mirrors the pinterest
-extractor's two-leg structure in the opposite order: yt-dlp stays the
-primary path because most Instagram jobs are videos.
-"""
-
 import logging
 import os
 import re
@@ -22,12 +10,6 @@ from .pinterest_dl import _run_streaming
 
 logger = logging.getLogger(__name__)
 
-# yt-dlp's refusals for photo/carousel posts — the fallthrough trigger.
-# yt-dlp phrases this more than one way depending on the post and its
-# own version ("There is no video in this post", "No video formats
-# found!; please report this issue..."), so match the common core.
-# Other failures (login required, network errors) don't contain it and
-# must NOT fall through.
 _NO_VIDEO_RE = re.compile(r"no video", re.IGNORECASE)
 
 _SIZE_UNIT_BYTES = {"B": 1, "KiB": 1024, "MiB": 1024 ** 2, "GiB": 1024 ** 3, "TiB": 1024 ** 4}
@@ -42,10 +24,6 @@ def _size_value_to_bytes(num, unit):
 
 
 def _parse_progress(line):
-    """Parse a yt-dlp ``[download]`` line into
-    (percent, speed, downloaded_bytes, total_bytes) — the same contract
-    as video_server._parse_progress, duplicated here so extractors stay
-    importable without the server module."""
     if "[download]" not in line:
         return None, None, None, None
     m = re.search(r"([\d.]+)\s*%", line)
@@ -74,9 +52,6 @@ def _parse_progress(line):
 
 
 def _gallery_dl_bin():
-    """Locate the gallery-dl executable: PATH first (the Docker image
-    installs it into the venv from requirements.txt), then the legacy
-    per-user path the pinterest extractor was written against."""
     found = shutil.which("gallery-dl")
     if found:
         return found
@@ -85,10 +60,6 @@ def _gallery_dl_bin():
 
 
 class InstagramExtractor(BaseExtractor):
-    """
-    Extractor for Instagram videos, reels, and posts.
-    Requires authentication (cookies) for most content.
-    """
 
     info = ExtractorInfo(
         name="instagram",
@@ -99,14 +70,9 @@ class InstagramExtractor(BaseExtractor):
     )
 
     def can_extract(self, url: str) -> bool:
-        """Check if URL is an Instagram media URL."""
         return self.validate_url(url) and bool(re.search(r'/(?:p|reel|tv)/', url))
 
     def extract_info(self, url: str, cookies_path: Optional[str] = None, **kwargs) -> Dict[str, Any]:
-        """
-        Extract Instagram video information.
-        Requires cookies for authentication.
-        """
         if not cookies_path:
             return {
                 "error": "Instagram requires authentication. Please provide cookies.txt",
@@ -142,7 +108,6 @@ class InstagramExtractor(BaseExtractor):
             return {"error": str(e), "formats": []}
 
     def _normalize_formats(self, formats: list) -> list:
-        """Normalize format information."""
         normalized = []
         for fmt in formats:
             normalized.append({
@@ -154,19 +119,14 @@ class InstagramExtractor(BaseExtractor):
         return normalized
 
     def get_default_format(self) -> str:
-        """Instagram default: best available format."""
         return "best"
 
     def requires_cookies(self) -> bool:
-        """Instagram always requires cookies."""
         return True
 
-    # -- download ------------------------------------------------------
 
     def download(self, url: str, outdir: str, fmt: str = "best",
                  cookies=None, progress_cb=None, **kwargs):
-        """yt-dlp first (videos/reels); a "no video" refusal means a
-        photo/carousel post, which falls through to gallery-dl."""
         try:
             os.makedirs(outdir, exist_ok=True)
             before = set(os.listdir(outdir))
@@ -183,9 +143,6 @@ class InstagramExtractor(BaseExtractor):
             return False, f"instagram download failed: {e}"
 
     def _download_ytdlp(self, url, outdir, fmt, cookies, progress_cb):
-        """Streamed yt-dlp download. Returns (ok, message, no_video):
-        no_video is True only when yt-dlp refused the post as a photo
-        post, which is the gallery-dl fallthrough signal."""
         cmd = ["yt-dlp", "--newline",
                "-o", os.path.join(outdir, "%(title)s.%(ext)s"),
                "-f", fmt or "best",
@@ -216,11 +173,6 @@ class InstagramExtractor(BaseExtractor):
         return False, f"yt-dlp failed: {err_line[:200]}", no_video
 
     def _download_gallery(self, url, outdir, before, cookies, progress_cb):
-        """gallery-dl leg for photo/carousel posts. Downloads into
-        category subdirs, which are flattened into outdir afterwards so
-        the server's upload pass (top-level scan) picks up every photo.
-        Progress is reported as a file count — gallery-dl emits no
-        percentages. Failures surface gallery-dl's own error line."""
         gallery_dl = _gallery_dl_bin()
         if not gallery_dl:
             return False, ("instagram photo posts need gallery-dl, "

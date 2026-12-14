@@ -10,7 +10,6 @@ from extractors.sites.aceimg import AceimgExtractor, download_file, resolve_file
 
 
 class _FakeResponse:
-    """Minimal stand-in for an urlopen response (chunked reads)."""
 
     def __init__(self, payload: bytes, chunk: int = 4):
         self._payload = payload
