@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hmac
 import os
 import sys
 import uuid
@@ -1162,6 +1163,16 @@ if LEDGER_AVAILABLE:
 
 if FLASK_AVAILABLE:
     app = Flask(__name__, static_folder=str(STATIC_DIR), template_folder=str(STATIC_DIR))
+
+    @app.before_request
+    def _require_api_token():
+        expected = os.environ.get("AIO_API_TOKEN", "")
+        if not expected or not (request.path == "/api" or request.path.startswith("/api/")):
+            return None
+        supplied = request.headers.get("X-AIO-Token", "")
+        if supplied and hmac.compare_digest(supplied, expected):
+            return None
+        return jsonify({"error": "unauthorized"}), 401
 
     @app.route("/")
     def index():

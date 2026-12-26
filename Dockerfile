@@ -33,7 +33,7 @@ RUN chmod +x docker-entrypoint.sh vidget video_server.py gdrive_upload.py \
 EXPOSE 9090
 VOLUME ["/data"]
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s \
-  CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9090/api/jobs', timeout=4)" || exit 1
+  CMD python -c "import os, urllib.request; req = urllib.request.Request('http://127.0.0.1:9090/api/jobs', headers={'X-AIO-Token': os.environ.get('AIO_API_TOKEN', '')}); urllib.request.urlopen(req, timeout=4)" || exit 1
 
 ENTRYPOINT ["./docker-entrypoint.sh"]
 CMD ["python", "video_server.py", "--serve", "--port", "9090"]

@@ -18,6 +18,7 @@ services:
       AIO_DOWNLOADER_DIR: /data
       # Optional host-env passthrough (set the variable on the host or
       # in a .env file next to this compose file):
+      AIO_API_TOKEN: ${AIO_API_TOKEN:-}
       AIO_MAX_PARALLEL: ${AIO_MAX_PARALLEL:-}
       GDRIVE_FOLDER_ID: ${GDRIVE_FOLDER_ID:-}
       GDRIVE_RESUMABLE: ${GDRIVE_RESUMABLE:-}
