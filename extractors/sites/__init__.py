@@ -16,6 +16,7 @@ from .aceimg import AceimgExtractor
 from .cinestreamxzsh import CinestreamxzshExtractor
 from .sixma import SixmaExtractor
 from .twgd import TwgdExtractor
+from .vidlyx import VidlyxExtractor
 
 from ..registry import ExtractorRegistry
 
@@ -36,6 +37,7 @@ ExtractorRegistry.register("aceimg", AceimgExtractor)
 ExtractorRegistry.register("cinestreamxzsh", CinestreamxzshExtractor)
 ExtractorRegistry.register("sixma", SixmaExtractor)
 ExtractorRegistry.register("twgd", TwgdExtractor)
+ExtractorRegistry.register("vidlyx", VidlyxExtractor)
 ExtractorRegistry.register("generic", GenericExtractor)
 
 __all__ = [
@@ -56,5 +58,6 @@ __all__ = [
     "CinestreamxzshExtractor",
     "SixmaExtractor",
     "TwgdExtractor",
+    "VidlyxExtractor",
     "GenericExtractor",
 ]
