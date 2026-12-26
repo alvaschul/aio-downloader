@@ -17,6 +17,8 @@ from extractors.sites.detikwatch import DetikwatchExtractor
 from extractors.sites.jvplayer import JvplayerExtractor
 from extractors.sites.jwplyr import JwplyrExtractor
 from extractors.sites.vidovr import VidovrExtractor
+from extractors.sites.sixma import SixmaExtractor
+from extractors.sites.twgd import TwgdExtractor
 
 
 class VideqExtractorTests(unittest.TestCase):
@@ -29,6 +31,14 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertTrue(JwplyrExtractor().can_extract("https://jwplyr.com/e/bt0o3ecfr8sg"))
         self.assertTrue(DetikwatchExtractor().can_extract("https://detik.watch/e/mlc5scgi93bg"))
         self.assertTrue(JvplayerExtractor().can_extract("https://jvplayer.org/e/ww7f2r0cr5im"))
+        self.assertTrue(SixmaExtractor().can_extract("https://sixma.cloud/d/xy4dxmzfv50e"))
+        self.assertTrue(SixmaExtractor().can_extract("https://sixma.cloud/e/xy4dxmzfv50e"))
+        self.assertFalse(SixmaExtractor().can_extract("https://notsixma.cloud/d/example"))
+        self.assertFalse(SixmaExtractor().can_extract("https://sixma.cloud/watch/example"))
+        self.assertTrue(TwgdExtractor().can_extract("https://twgd.online/e/jlyttje9vhw9"))
+        self.assertTrue(TwgdExtractor().can_extract("https://twgd.online/d/jlyttje9vhw9"))
+        self.assertFalse(TwgdExtractor().can_extract("https://nottwgd.online/e/example"))
+        self.assertFalse(TwgdExtractor().can_extract("https://twgd.online/watch/example"))
         self.assertFalse(VidovrExtractor().can_extract("https://notvidovr.com/d/example"))
         self.assertFalse(JwplyrExtractor().can_extract("https://jwplyr.com/watch/example"))
         self.assertFalse(DetikwatchExtractor().can_extract("https://notdetik.watch/d/example"))
@@ -282,6 +292,7 @@ class VideqRegistryTests(unittest.TestCase):
         self.assertEqual(ExtractorRegistry.find_extractor("https://jvplayer.org/d/example").info.name, "jvplayer")
         self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/e/example").info.name, "vidovr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/e/example").info.name, "jwplyr")
+        self.assertEqual(ExtractorRegistry.find_extractor("https://twgd.online/e/jlyttje9vhw9").info.name, "twgd")
 
 
 if __name__ == "__main__":

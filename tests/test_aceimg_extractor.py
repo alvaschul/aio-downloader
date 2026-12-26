@@ -145,3 +145,21 @@ class AceimgRegistryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AaceimgTests(unittest.TestCase):
+    def test_player_link_resolves_to_videos_path(self):
+        ex = AceimgExtractor()
+        self.assertTrue(ex.can_extract("https://cdn.aaceimg.com/2612.mp4"))
+        file_id, direct = resolve_file("https://cdn.aaceimg.com/2612.mp4")
+        self.assertEqual(file_id, "2612.mp4")
+        self.assertEqual(direct, "https://cdn.aaceimg.com/videos/2612.mp4")
+
+    def test_videos_path_idempotent(self):
+        _fid, direct = resolve_file("https://cdn.aaceimg.com/videos/2612.mp4")
+        self.assertEqual(direct, "https://cdn.aaceimg.com/videos/2612.mp4")
+
+    def test_registry_routes_subdomain(self):
+        import extractors.sites  # noqa: F401
+        ex = ExtractorRegistry.find_extractor("https://cdn.aaceimg.com/2612.mp4")
+        self.assertEqual(ex.info.name, "aceimg")

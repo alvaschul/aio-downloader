@@ -40,6 +40,15 @@ def resolve_file(url: str) -> Tuple[str, str]:
     host = (parsed.hostname or "").lower().rstrip(".")
     path = unquote(parsed.path or "")
 
+    if host == "aaceimg.com" or host.endswith(".aaceimg.com"):
+        name = path.lstrip("/")
+        if name.startswith("videos/"):
+            name = name[len("videos/"):]
+        file_id = _file_id_from_name(name)
+        if file_id and "/" not in file_id:
+            return file_id, f"https://{host}/videos/{file_id}"
+        raise RuntimeError("aaceimg link does not name a media file")
+
     if host.startswith("cdn"):
         file_id = _file_id_from_name(path.lstrip("/"))
         if file_id and "/" not in file_id:
@@ -74,7 +83,7 @@ def download_file(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
         return False, f"aceimg resolver failed: {exc}"
     os.makedirs(outdir, exist_ok=True)
     dest = os.path.join(outdir, file_id)
-    request = Request(direct_url, headers={"User-Agent": USER_AGENT})
+    request = Request(direct_url, headers={"User-Agent": USER_AGENT, "Referer": url, "Accept": "*/*"})
     downloaded = 0
     total: Optional[int] = None
     started = time.monotonic()
@@ -121,6 +130,10 @@ def download_file(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
             pass
         if exc.code == 404:
             return False, "aceimg download failed: file not found (HTTP 404)"
+        if exc.code == 403:
+            return False, ("aceimg download failed: HTTP 403 — CDN blocks "
+                           "this server's IP (hotlink/datacenter protection); "
+                           "the file exists, download it in a normal browser")
         return False, f"aceimg download failed: HTTP {exc.code}"
     except (URLError, OSError) as exc:
         try:
@@ -142,12 +155,12 @@ def download_file(url: str, outdir: str, progress_cb=None) -> Tuple[bool, str]:
 class AceimgExtractor(BaseExtractor):
     info = ExtractorInfo(
         name="aceimg",
-        domains=["aceimg.com"],
+        domains=["aceimg.com", "aaceimg.com"],
         description="aceimg.com file-share resolver (CDN direct files + viewer links)",
     )
 
     def can_extract(self, url: str) -> bool:
-        if not supported_host(url, ("aceimg.com",)):
+        if not supported_host(url, ("aceimg.com", "aaceimg.com")):
             return False
         try:
             resolve_file(url)

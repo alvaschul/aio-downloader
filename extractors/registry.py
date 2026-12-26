@@ -44,8 +44,10 @@ class ExtractorRegistry:
         if domain.startswith("www."):
             domain = domain[4:]
 
-        if domain in cls._domain_map:
-            extractor = cls.get_extractor(cls._domain_map[domain])
+        matched = domain if domain in cls._domain_map else next(
+            (d for d in cls._domain_map if domain.endswith("." + d)), None)
+        if matched:
+            extractor = cls.get_extractor(cls._domain_map[matched])
             if extractor and extractor.can_extract(url):
                 return extractor
 

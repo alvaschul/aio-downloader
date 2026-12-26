@@ -235,7 +235,22 @@ def _iter_listing(link_id: str, dir_id: str, state: Dict[str, str],
         user = data.get("user") or {}
         if user.get("id"):
             state["uid"] = str(user["id"])
+        block = data.get("block_config") or {}
+        if block.get("regional_ip_block"):
+            state["regional_blocked"] = ",".join(
+                str(c) for c in block.get("regional_blocked") or [])
+            state["country"] = str(data.get("country") or "")
         batch = data.get("files") or []
+        if not batch and page == 1 and not dir_id:
+            for delay in (1.0, 3.0):
+                time.sleep(delay)
+                data = json.loads(_api_post("/v1/h5_open_data", payload))
+                batch = data.get("files") or []
+                if batch:
+                    user = data.get("user") or {}
+                    if user.get("id"):
+                        state["uid"] = str(user["id"])
+                    break
         yield from batch
         if len(batch) < page_size:
             return
@@ -531,7 +546,10 @@ def download_share(url: str, outdir: str, progress_cb=None,
         return False, f"cinestreamxzsh share listing failed: {exc}"
 
     if not entries:
-        return False, "cinestreamxzsh share contains no downloadable files"
+        return False, ("cinestreamxzsh share listing came back empty — "
+                       "link may be expired, region-blocked for this "
+                       "server, or temporarily unavailable; retry later "
+                       "or use Detect to check the share")
 
     os.makedirs(outdir, exist_ok=True)
     total = sum(int((f.get("file_meta") or {}).get("size") or 0)

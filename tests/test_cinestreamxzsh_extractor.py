@@ -187,7 +187,7 @@ class CinestreamxzshDownloadTests(unittest.TestCase):
                                                "display_name": "Folder"}}]
         (ok, msg), _calls = self._run(files, [])
         self.assertFalse(ok)
-        self.assertIn("no downloadable files", msg)
+        self.assertIn("listing came back empty", msg)
 
     def test_missing_linkid(self):
         ok, msg = download_share("https://www.cinestreamxzsh.com/",
