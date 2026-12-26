@@ -19,6 +19,7 @@ from extractors.sites.jwplyr import JwplyrExtractor
 from extractors.sites.vidovr import VidovrExtractor
 from extractors.sites.sixma import SixmaExtractor
 from extractors.sites.twgd import TwgdExtractor
+from extractors.sites.serverhoss import ServerhossExtractor
 
 
 class VideqExtractorTests(unittest.TestCase):
@@ -39,6 +40,10 @@ class VideqExtractorTests(unittest.TestCase):
         self.assertTrue(TwgdExtractor().can_extract("https://twgd.online/d/jlyttje9vhw9"))
         self.assertFalse(TwgdExtractor().can_extract("https://nottwgd.online/e/example"))
         self.assertFalse(TwgdExtractor().can_extract("https://twgd.online/watch/example"))
+        self.assertTrue(ServerhossExtractor().can_extract("https://serverhoss.com/d/2phjxp0wx6fj"))
+        self.assertTrue(ServerhossExtractor().can_extract("https://serverhoss.com/e/2phjxp0wx6fj"))
+        self.assertFalse(ServerhossExtractor().can_extract("https://notserverhoss.com/d/example"))
+        self.assertFalse(ServerhossExtractor().can_extract("https://serverhoss.com/watch/example"))
         self.assertFalse(VidovrExtractor().can_extract("https://notvidovr.com/d/example"))
         self.assertFalse(JwplyrExtractor().can_extract("https://jwplyr.com/watch/example"))
         self.assertFalse(DetikwatchExtractor().can_extract("https://notdetik.watch/d/example"))
@@ -293,6 +298,7 @@ class VideqRegistryTests(unittest.TestCase):
         self.assertEqual(ExtractorRegistry.find_extractor("https://vidovr.com/e/example").info.name, "vidovr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://jwplyr.com/e/example").info.name, "jwplyr")
         self.assertEqual(ExtractorRegistry.find_extractor("https://twgd.online/e/jlyttje9vhw9").info.name, "twgd")
+        self.assertEqual(ExtractorRegistry.find_extractor("https://serverhoss.com/d/2phjxp0wx6fj").info.name, "serverhoss")
 
 
 if __name__ == "__main__":
