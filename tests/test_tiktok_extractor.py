@@ -105,10 +105,71 @@ def make_opener(handler, calls):
             "method": request.get_method(),
             "ua": request.get_header("User-agent") or "",
             "cookie": request.get_header("Cookie"),
+            "referer": request.get_header("Referer"),
         })
         return handler(request)
     return _open
 
+
+
+def make_video_item(desc="hello video #fyp", author="someone",
+                    post_id="7300000000000000001", music=True):
+    item = {
+        "id": post_id,
+        "desc": desc,
+        "author": {"uniqueId": author, "nickname": "Some One"},
+        "stats": {"playCount": 12345},
+        "video": {
+            "id": post_id,
+            "duration": 21,
+            "width": 1080,
+            "height": 1920,
+            "ratio": "1080x1920",
+            "cover": "https://p16-sign.tiktokcdn-us.com/cover.jpeg?x=1",
+            "playAddr": "https://v16-webapp-prime.tiktokcdn-us.com/play-1080.mp4?x=1",
+            "downloadAddr": "https://v16-webapp-prime.tiktokcdn-us.com/download-1080.mp4?x=1",
+            "bitrateInfo": [
+                {"Bitrate": 400000, "CodecType": "h264",
+                 "GearName": "normal_540_0",
+                 "PlayAddr": {"DataSize": "1000000", "Width": 540,
+                              "Height": 960,
+                              "UrlList": [
+                                  "https://v16-webapp-prime.tiktokcdn-us.com/v540.mp4?x=1",
+                                  "https://v19-webapp-prime.tiktokcdn-us.com/v540.mp4?x=1"]}},
+                {"Bitrate": 900000, "CodecType": "h264",
+                 "GearName": "normal_720_0",
+                 "PlayAddr": {"DataSize": "2000000", "Width": 720,
+                              "Height": 1280,
+                              "UrlList": [
+                                  "https://v16-webapp-prime.tiktokcdn-us.com/v720.mp4?x=1"]}},
+                {"Bitrate": 1800000, "CodecType": "bytevc1",
+                 "GearName": "normal_1080_0",
+                 "PlayAddr": {"DataSize": "4000000", "Width": 1080,
+                              "Height": 1920,
+                              "UrlList": [
+                                  "https://v16-webapp-prime.tiktokcdn-us.com/v1080-hevc.mp4?x=1"]}},
+                {"Bitrate": 9999999, "CodecType": "h264", "Format": "dash",
+                 "GearName": "normal_1440_0",
+                 "PlayAddr": {"DataSize": "9000000", "Width": 1440,
+                              "Height": 2560,
+                              "UrlList": [
+                                  "https://v16-webapp-prime.tiktokcdn-us.com/v1440.mpd?x=1"]}},
+            ],
+        },
+    }
+    if music:
+        item["music"] = {
+            "id": "42", "title": "song", "duration": 21,
+            "playUrl": "https://sf16-ies-music.tiktokcdn-us.com/song.mp3?x=1",
+        }
+    return item
+
+
+def video_response(body, url, content_type="video/mp4"):
+    return FakeResponse(body, url=url, headers={
+        "Content-Type": content_type,
+        "Content-Length": str(len(body)),
+    })
 
 class ParseTests(unittest.TestCase):
     def test_universal_reflow_item(self):
@@ -305,7 +366,8 @@ class ExtractInfoTests(unittest.TestCase):
 
     def test_video_mislabel_with_image_post_is_photo_info(self):
         def handler(request):
-            return FakeResponse(universal_html(make_item()), url=VIDEO_URL)
+            return FakeResponse(universal_html(
+                make_item(post_id="7300000000000000001")), url=VIDEO_URL)
 
         with patch("extractors.sites.tiktok.urlopen",
                    make_opener(handler, [])), \
@@ -567,7 +629,8 @@ class DownloadRoutingTests(unittest.TestCase):
         def handler(request):
             url = request.full_url
             if "/video/" in url:
-                return FakeResponse(universal_html(make_item()), url=url)
+                return FakeResponse(universal_html(
+                    make_item(post_id="7300000000000000001")), url=url)
             return image_response(b"img", url)
 
         with patch("extractors.sites.tiktok.urlopen",
@@ -577,7 +640,7 @@ class DownloadRoutingTests(unittest.TestCase):
             ok, message = self.ext.download(VIDEO_URL, self.outdir)
         self.assertTrue(ok, message)
         folder = os.path.join(
-            self.outdir, "joseandrade87717_7714212528582167815")
+            self.outdir, "joseandrade87717_7300000000000000001")
         self.assertEqual(len(os.listdir(folder)), 3)
 
     def test_photo_mislabel_without_image_post_uses_ytdlp_video(self):
@@ -657,6 +720,350 @@ class DownloadRoutingTests(unittest.TestCase):
         folder = os.path.join(
             self.outdir, "joseandrade87717_7714212528582167815")
         self.assertEqual(len(os.listdir(folder)), 3)
+
+
+
+class VideoParseTests(unittest.TestCase):
+    def test_variants_from_bitrate_info_and_play_addr(self):
+        variants = tiktok._video_variants(make_video_item())
+        self.assertEqual(len(variants), 4)
+        by_gear = {v["gear"]: v for v in variants if v["gear"]}
+        self.assertEqual(by_gear["normal_720_0"]["width"], 720)
+        self.assertEqual(by_gear["normal_720_0"]["height"], 1280)
+        self.assertEqual(by_gear["normal_720_0"]["bitrate"], 900000)
+        self.assertEqual(by_gear["normal_720_0"]["size"], 2000000)
+        self.assertNotIn("normal_1440_0", by_gear)
+        play = [v for v in variants if v["source"] == "play"][0]
+        self.assertEqual(len(play["urls"]), 2)
+        self.assertIn("play-1080.mp4", play["urls"][0])
+        self.assertIn("download-1080.mp4", play["urls"][1])
+        self.assertEqual(tiktok._short_side(play), 1080)
+
+    def test_variants_lowercase_and_dict_addrs(self):
+        item = make_video_item()
+        item["video"] = {
+            "duration": 15000,
+            "playAddr": {"urlList": ["https://cdn.example/play.mp4"]},
+            "downloadAddr": {"UrlList": ["https://cdn.example/dl.mp4"]},
+            "bitrateInfo": {"bitrate": 500000, "codecType": "h264",
+                            "gearName": "normal_720_0",
+                            "playAddr": {"width": 720, "height": 1280,
+                                         "dataSize": 123,
+                                         "urlList": [
+                                             "https://cdn.example/v720.mp4"]}},
+        }
+        variants = tiktok._video_variants(item)
+        self.assertEqual(len(variants), 2)
+        self.assertEqual(tiktok._duration_seconds(item), 15)
+        self.assertEqual(
+            tiktok._music_urls(item),
+            ["https://sf16-ies-music.tiktokcdn-us.com/song.mp3?x=1"])
+
+    def test_format_tier_parsing(self):
+        self.assertEqual(tiktok._format_tier("best"), ("best", None))
+        self.assertEqual(tiktok._format_tier("1080p"), ("cap", 1080))
+        self.assertEqual(tiktok._format_tier("720p"), ("cap", 720))
+        self.assertEqual(
+            tiktok._format_tier(
+                "bestvideo[height<=720]+bestaudio/best[height<=720]/best"),
+            ("cap", 720))
+        self.assertEqual(tiktok._format_tier("audio"), ("audio", None))
+        self.assertEqual(tiktok._format_tier("bestaudio/best"), ("audio", None))
+        self.assertEqual(
+            tiktok._format_tier("bestvideo+bestaudio/best"), ("best", None))
+        self.assertEqual(tiktok._format_tier("worst"), ("worst", None))
+        self.assertEqual(tiktok._format_tier(None), ("best", None))
+
+    def test_variant_selection_by_tier(self):
+        variants = tiktok._video_variants(make_video_item())
+        best = tiktok._order_variants(variants, "best")[0]
+        self.assertIn("play-1080.mp4", best["urls"][0])
+        capped = tiktok._order_variants(
+            variants,
+            "bestvideo[height<=720]+bestaudio/best[height<=720]/best")[0]
+        self.assertIn("v720.mp4", capped["urls"][0])
+        capped_1080 = tiktok._order_variants(variants, "1080p")[0]
+        self.assertEqual(tiktok._short_side(capped_1080), 1080)
+        small_cap = tiktok._order_variants(variants, "480p")[0]
+        self.assertIn("v540.mp4", small_cap["urls"][0])
+        worst = tiktok._order_variants(variants, "worst")[0]
+        self.assertIn("v540.mp4", worst["urls"][0])
+
+    def test_status_error_mappings(self):
+        region = tiktok._status_error({
+            "statusCode": 10231,
+            "statusMsg": "content_classification,cross_border_violation"})
+        self.assertIn("region-locked", region)
+        self.assertIn("10231", region)
+        self.assertIn("cookies.txt", region)
+        login = tiktok._status_error({"statusCode": 10222})
+        self.assertIn("requires login", login)
+        unavailable = tiktok._status_error({"statusCode": 10204})
+        self.assertIn("10204", unavailable)
+        self.assertIn("cookies.txt", unavailable)
+        self.assertIsNone(tiktok._status_error({"statusCode": 0}))
+
+
+class VideoInfoTests(unittest.TestCase):
+    def setUp(self):
+        self.ext = TikTokExtractor()
+
+    def test_video_info_from_short_link_no_ytdlp(self):
+        def handler(request):
+            if request.full_url == SHORT_URL:
+                return FakeResponse(b"", url=VIDEO_URL)
+            return FakeResponse(
+                universal_html(make_video_item()), url=VIDEO_URL)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(SHORT_URL)
+        self.assertEqual(info["title"], "hello video #fyp")
+        self.assertEqual(info["uploader"], "someone")
+        self.assertEqual(info["duration"], 21)
+        self.assertEqual(info["id"], "7300000000000000001")
+        self.assertEqual(info["webpage_url"], VIDEO_URL)
+        self.assertIn("cover.jpeg", info["thumbnail"])
+        self.assertEqual(info["view_count"], 12345)
+        heights = [f["height"] for f in info["formats"]]
+        self.assertEqual(heights[:4], [1920, 1920, 1280, 960])
+        self.assertEqual(info["formats"][-1]["format_id"], "audio")
+        self.assertEqual(info["formats"][-1]["ext"], "mp3")
+
+    def test_region_wall_info_falls_back_then_clear_error(self):
+        def handler(request):
+            return FakeResponse(universal_html(
+                None, status_code=10231,
+                status_message="cross_border_violation"), url=VIDEO_URL)
+
+        def fake_ytdlp(url, cookies_path=None):
+            return {"error": "Your IP address is blocked", "formats": []}
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_extract_info_ytdlp", fake_ytdlp):
+            info = self.ext.extract_info(VIDEO_URL)
+        self.assertIn("region-locked", info["error"])
+        self.assertIn("10231", info["error"])
+        self.assertIn("yt-dlp fallback also failed", info["error"])
+        self.assertIn("IP address is blocked", info["error"])
+
+    def test_wrong_post_item_is_not_used(self):
+        def handler(request):
+            return FakeResponse(universal_html(
+                make_video_item(post_id="7999999999999999999")), url=VIDEO_URL)
+
+        def fake_ytdlp(url, cookies_path=None):
+            return {"title": "from ytdlp", "formats": []}
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_extract_info_ytdlp", fake_ytdlp):
+            info = self.ext.extract_info(VIDEO_URL)
+        self.assertEqual(info["title"], "from ytdlp")
+
+
+class DownloadVideoTests(unittest.TestCase):
+    def setUp(self):
+        self.ext = TikTokExtractor()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.outdir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _handler(self, item=None, fail_urls=(), bodies=None,
+                 page_headers=None):
+        item = item or make_video_item()
+        bodies = bodies or {}
+
+        def handler(request):
+            url = request.full_url
+            if url == SHORT_URL:
+                return FakeResponse(b"", url=VIDEO_URL)
+            if "/video/" in url or "/photo/" in url:
+                return FakeResponse(
+                    universal_html(item), url=url, headers=page_headers or {})
+            if url in fail_urls:
+                raise HTTPError(url, 403, "Forbidden", hdrs=None, fp=None)
+            body = bodies.get(url, b"mp4-bytes:" + url.encode()[-24:])
+            content_type = "audio/mpeg" if ".mp3" in url else "video/mp4"
+            return video_response(body, url, content_type)
+        return handler
+
+    def test_download_best_direct_mp4_with_page_cookies(self):
+        calls = []
+        progress = []
+        handler = self._handler(page_headers={
+            "Set-Cookie": "ttwid=page-cookie; Path=/; HttpOnly"})
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, calls)), \
+                patch.object(self.ext, "_download_video",
+                             side_effect=AssertionError("yt-dlp called")):
+            ok, message = self.ext.download(
+                SHORT_URL, self.outdir, "best", None,
+                progress_cb=lambda *args: progress.append(args))
+        self.assertTrue(ok, message)
+        names = os.listdir(self.outdir)
+        self.assertEqual(names, ["hello video #fyp [7300000000000000001].mp4"])
+        cdn_calls = [c for c in calls if "tiktokcdn" in c["url"]]
+        self.assertEqual(len(cdn_calls), 1)
+        self.assertIn("play-1080.mp4", cdn_calls[0]["url"])
+        self.assertIn("iPhone", cdn_calls[0]["ua"])
+        self.assertEqual(cdn_calls[0]["referer"], VIDEO_URL)
+        self.assertIn("ttwid=page-cookie", cdn_calls[0]["cookie"])
+        self.assertTrue(all(len(call) == 5 for call in progress))
+        self.assertEqual(progress[-1][0], 100.0)
+        size = os.path.getsize(os.path.join(self.outdir, names[0]))
+        self.assertEqual(progress[-1][3], size)
+        self.assertEqual(progress[-1][4], size)
+
+    def test_download_720_selector_picks_720_variant(self):
+        calls = []
+        selector = "bestvideo[height<=720]+bestaudio/best[height<=720]/best"
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(), calls)):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, selector)
+        self.assertTrue(ok, message)
+        cdn_calls = [c for c in calls if "tiktokcdn" in c["url"]]
+        self.assertIn("v720.mp4", cdn_calls[0]["url"])
+
+    def test_download_audio_uses_music_track(self):
+        calls = []
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(), calls)):
+            ok, message = self.ext.download(
+                VIDEO_URL, self.outdir, "bestaudio/best")
+        self.assertTrue(ok, message)
+        self.assertEqual(
+            os.listdir(self.outdir),
+            ["hello video #fyp [7300000000000000001].mp3"])
+        cdn_calls = [c for c in calls if "tiktokcdn" in c["url"]]
+        self.assertIn("song.mp3", cdn_calls[0]["url"])
+
+    def test_download_audio_without_music_extracts_with_ffmpeg(self):
+        item = make_video_item(music=False)
+        calls = []
+
+        class FakeProc:
+            returncode = 0
+            stderr = ""
+
+        def fake_run(cmd, capture_output=None, text=None, timeout=None):
+            calls.append(cmd)
+            with open(cmd[-1], "wb") as fh:
+                fh.write(b"extracted-mp3")
+            return FakeProc()
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(item), [])), \
+                patch("extractors.sites.tiktok.subprocess.run", fake_run):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "audio")
+        self.assertTrue(ok, message)
+        self.assertEqual(
+            os.listdir(self.outdir),
+            ["hello video #fyp [7300000000000000001].mp3"])
+        self.assertEqual(calls[0][0], "ffmpeg")
+        self.assertIn("audio-src", calls[0][3])
+
+    def test_alternate_cdn_url_after_403_and_html(self):
+        item = make_video_item()
+        item["video"]["bitrateInfo"] = []
+        fail = {"https://v16-webapp-prime.tiktokcdn-us.com/play-1080.mp4?x=1"}
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(item, fail_urls=fail), [])):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertTrue(ok, message)
+        name = os.listdir(self.outdir)[0]
+        with open(os.path.join(self.outdir, name), "rb") as fh:
+            self.assertIn(b"download-1080", fh.read())
+
+    def test_existing_video_file_skipped(self):
+        name = "hello video #fyp [7300000000000000001].mp4"
+        with open(os.path.join(self.outdir, name), "wb") as fh:
+            fh.write(b"already-here")
+        calls = []
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(), calls)):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertTrue(ok, message)
+        self.assertIn("already present", message)
+        self.assertFalse(any("tiktokcdn" in c["url"] for c in calls))
+
+    def test_direct_cdn_failure_falls_back_to_ytdlp(self):
+        item = make_video_item()
+        all_cdn = [url for variant in tiktok._video_variants(item)
+                   for url in variant["urls"]]
+
+        def fake_video(url, outdir, fmt, cookies_path, progress_cb):
+            return True, "Downloaded"
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(item, fail_urls=set(all_cdn)),
+                               [])), \
+                patch.object(self.ext, "_download_video", fake_video):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertTrue(ok, message)
+        self.assertEqual(os.listdir(self.outdir), [])
+
+    def test_direct_and_ytdlp_failure_combined_error(self):
+        item = make_video_item()
+        all_cdn = [url for variant in tiktok._video_variants(item)
+                   for url in variant["urls"]]
+
+        def fake_video(url, outdir, fmt, cookies_path, progress_cb):
+            return False, "yt-dlp failed: Your IP address is blocked"
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(item, fail_urls=set(all_cdn)),
+                               [])), \
+                patch.object(self.ext, "_download_video", fake_video):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertFalse(ok)
+        self.assertIn("Could not download the TikTok video", message)
+        self.assertIn("yt-dlp fallback also failed", message)
+        self.assertIn("IP address is blocked", message)
+
+    def test_region_wall_download_clear_error_after_ytdlp_fails(self):
+        def handler(request):
+            return FakeResponse(universal_html(
+                None, status_code=10231,
+                status_message="cross_border_violation"), url=VIDEO_URL)
+
+        def fake_video(url, outdir, fmt, cookies_path, progress_cb):
+            return False, "yt-dlp failed: Your IP address is blocked"
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_download_video", fake_video):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertFalse(ok)
+        self.assertIn("region-locked", message)
+        self.assertIn("10231", message)
+        self.assertIn("cookies.txt", message)
+
+    def test_unresolved_short_link_still_fetches_post_page(self):
+        item = make_video_item()
+        seen = {"short": 0}
+
+        def handler(request):
+            url = request.full_url
+            if url == SHORT_URL:
+                seen["short"] += 1
+                if seen["short"] <= 2:
+                    raise URLError("resolve blocked")
+                return FakeResponse(universal_html(item), url=VIDEO_URL)
+            return video_response(b"mp4-bytes", url)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_download_video",
+                             side_effect=AssertionError("yt-dlp called")):
+            ok, message = self.ext.download(SHORT_URL, self.outdir, "best")
+        self.assertTrue(ok, message)
+        self.assertEqual(len(os.listdir(self.outdir)), 1)
 
 
 if __name__ == "__main__":
