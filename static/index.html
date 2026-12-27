@@ -307,7 +307,8 @@ button.key.small:disabled{opacity:.4;cursor:not-allowed}
 .stamp.run{color:var(--accent-deep)} .stamp.done{color:var(--led-green)}
 .stamp.err{color:var(--led-red)} .stamp.queue{color:var(--muted)} .stamp.cancel{color:var(--muted)}
 .thead .ext{margin-left:auto;font-family:var(--mono);font-size:10px;letter-spacing:.14em;color:var(--muted);text-transform:uppercase}
-.turl{font-family:var(--mono);font-size:12.5px;color:var(--ink-soft);padding:6px 12px 0;word-break:break-all;line-height:1.45}
+.turl{font-family:var(--mono);font-size:12.5px;color:var(--ink-soft);padding:6px 12px 0;word-break:break-all;line-height:1.45;cursor:text}
+.turl,.tread,.ttag{user-select:text;-webkit-user-select:text;-webkit-touch-callout:default}
 .turl b{color:var(--ink)}
 .meter{height:16px;margin:10px 12px 0;border:1.5px solid var(--ink);background:
   repeating-linear-gradient(90deg,#c2c2bd 0 10px,#d8d8d3 10px 13px);position:relative}
@@ -323,7 +324,7 @@ button.key.small:disabled{opacity:.4;cursor:not-allowed}
 .ttag{font-family:var(--mono);font-size:10px;letter-spacing:.1em;border:1.5px solid var(--ink);padding:3px 8px;text-transform:uppercase;background:var(--panel)}
 .ttag.drive{border-style:dashed;color:var(--ink-soft)}
 .ttag a{color:var(--accent-deep);font-weight:700;text-decoration:none;border-bottom:1.5px solid var(--accent)}
-.tactions{display:flex;gap:8px;padding:11px 12px 12px}
+.tactions{display:flex;flex-wrap:wrap;gap:8px;padding:11px 12px 12px}
 .tactions .key{min-height:38px;padding:0 13px;font-size:10px;box-shadow:2px 2px 0 var(--ink)}
 .track.cancelled{opacity:.62}
 .track.cancelled .turl{text-decoration:line-through}
@@ -794,6 +795,7 @@ input.svc-input{outline:none}
 
     let currentFilter = 'all';
     let jobEls = {};
+    let jobUrls = {};
     let lastStatuses = {};
 
     let toastTimer = null;
@@ -803,6 +805,29 @@ input.svc-input{outline:none}
         els.toast.className = 'toast visible ' + kind;
         clearTimeout(toastTimer);
         toastTimer = setTimeout(() => els.toast.className = 'toast ' + kind, 2400);
+    }
+
+    async function copyText(text) {
+        if (!text) { showToast('Nothing to copy', 'err'); return; }
+        try {
+            if (navigator.clipboard && window.isSecureContext) {
+                await navigator.clipboard.writeText(text);
+            } else {
+                const ta = document.createElement('textarea');
+                ta.value = text;
+                ta.setAttribute('readonly', '');
+                ta.style.position = 'fixed';
+                ta.style.opacity = '0';
+                document.body.appendChild(ta);
+                ta.focus();
+                ta.select();
+                ta.setSelectionRange(0, text.length);
+                const ok = document.execCommand('copy');
+                ta.remove();
+                if (!ok) throw new Error('copy rejected');
+            }
+            showToast('Copied', 'ok');
+        } catch { showToast('Copy failed — long-press the URL instead', 'err'); }
     }
 
     function setDetector(text, state = '') {
@@ -1902,8 +1927,9 @@ input.svc-input{outline:none}
 
     function jobActionsHtml(job) {
         const s = job.status;
+        const copyBtn = `<button class="key small" type="button" data-act="copy" data-id="${job.id}" title="Copy job URL">⧉ Copy</button>`;
         if (s === 'queued') {
-            return `<button class="key small" type="button" data-act="move-up" data-id="${job.id}" title="Move earlier">↑</button>
+            return copyBtn + `<button class="key small" type="button" data-act="move-up" data-id="${job.id}" title="Move earlier">↑</button>
                     <button class="key small" type="button" data-act="move-down" data-id="${job.id}" title="Move later">↓</button>
                     ${job.paused
                         ? `<button class="key small dark" type="button" data-act="resume" data-id="${job.id}">▶ Resume</button>`
@@ -1911,14 +1937,14 @@ input.svc-input{outline:none}
                     <button class="key small" type="button" data-act="cancel" data-id="${job.id}">■ Cancel</button>`;
         }
         if (s === 'running') {
-            return `<button class="key small" type="button" data-act="pause" data-id="${job.id}">❚❚ Pause</button>
+            return copyBtn + `<button class="key small" type="button" data-act="pause" data-id="${job.id}">❚❚ Pause</button>
                     <button class="key small" type="button" data-act="cancel" data-id="${job.id}">■ Cancel</button>`;
         }
         if (s === 'paused') {
-            return `<button class="key small dark" type="button" data-act="resume" data-id="${job.id}">▶ Resume</button>
+            return copyBtn + `<button class="key small dark" type="button" data-act="resume" data-id="${job.id}">▶ Resume</button>
                     <button class="key small" type="button" data-act="cancel" data-id="${job.id}">■ Cancel</button>`;
         }
-        let h = '';
+        let h = copyBtn;
         if (s === 'error') h += `<button class="key small dark" type="button" data-act="retry" data-id="${job.id}">↻ Retry</button>`;
         h += `<button class="key small ghost" type="button" data-act="remove" data-id="${job.id}">Remove</button>`;
         return h;
@@ -1976,14 +2002,20 @@ input.svc-input{outline:none}
             tags.push(`<span class="ttag drive">☁ Uploaded — <a href="${escapeHtml(job.gdrive.link)}" target="_blank" rel="noopener">open in Drive</a>${job.gdrive.count ? ` (${job.gdrive.count} file${job.gdrive.count > 1 ? 's' : ''})` : ''}</span>`);
         }
 
-        div.innerHTML = `
+        jobUrls[job.id] = job.url || '';
+        const html = `
             <div class="thead"><span class="${ledCls}"></span><span class="trkno">TRK ${String((idx || 0) + 1).padStart(2, '0')}</span><span class="stamp ${stampCls}">${(s === 'queued' && job.paused) ? 'PAUSED' : s.toUpperCase()}</span><span class="ext">${escapeHtml(job.extractor || '')}${job.playlist_total ? ' · Playlist' : ''}</span></div>
-            <div class="turl" title="${escapeHtml(job.url || '')}">${escapeHtml(truncateUrl(job.url || ''))}</div>
+            <div class="turl">${escapeHtml(job.url || '')}</div>
             ${s !== 'cancelled' ? `<div class="${meterCls}"><i style="width:${progress}%"></i></div>` : ''}
             ${tread.length ? `<div class="tread">${tread.join('')}</div>` : ''}
             ${tags.length ? `<div class="ttags">${tags.join('')}</div>` : ''}
             <div class="tactions">${jobActionsHtml(job)}</div>
         `;
+        if (div._lastHtml === html) return;
+        const sel = window.getSelection && window.getSelection();
+        if (sel && !sel.isCollapsed && sel.anchorNode && div.contains(sel.anchorNode)) return;
+        div._lastHtml = html;
+        div.innerHTML = html;
     }
 
     function matchesFilter(job) {
@@ -2087,6 +2119,7 @@ input.svc-input{outline:none}
                     const n = jobEls[id];
                     if (n && n.parentNode) n.parentNode.removeChild(n);
                     delete jobEls[id];
+                    delete jobUrls[id];
                     delete lastStatuses[id];
                 }
             }
@@ -2134,7 +2167,8 @@ input.svc-input{outline:none}
         const btn = e.target.closest('[data-act]');
         if (!btn) return;
         const id = btn.dataset.id, act = btn.dataset.act;
-        if (act === 'cancel') cancelJob(id);
+        if (act === 'copy') copyText(jobUrls[id] || '');
+        else if (act === 'cancel') cancelJob(id);
         else if (act === 'remove') removeJob(id);
         else if (act === 'retry') retryJob(id);
         else if (act === 'pause' || act === 'resume') jobControl(act, id);
