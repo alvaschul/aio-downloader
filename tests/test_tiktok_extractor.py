@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs, urlparse
 
 from extractors.registry import ExtractorRegistry
 from extractors.sites import tiktok
@@ -1064,6 +1065,404 @@ class DownloadVideoTests(unittest.TestCase):
             ok, message = self.ext.download(SHORT_URL, self.outdir, "best")
         self.assertTrue(ok, message)
         self.assertEqual(len(os.listdir(self.outdir)), 1)
+
+
+
+
+def make_aweme_video(desc="app video #fyp", author="someone",
+                     post_id="7300000000000000001"):
+    return {
+        "aweme_id": post_id,
+        "desc": desc,
+        "author": {"unique_id": author, "nickname": "Some One",
+                   "uid": "123"},
+        "statistics": {"play_count": 54321, "digg_count": 10},
+        "music": {"id": 42, "title": "song", "duration": 21,
+                  "play_url": {"url_list": [
+                      "https://sf16-ies-music.tiktokcdn-us.com/song.mp3?x=1"]}},
+        "video": {
+            "duration": 21000,
+            "width": 1080,
+            "height": 1920,
+            "cover": {"url_list": [
+                "https://p16-sign.tiktokcdn-us.com/cover.jpeg?x=1"]},
+            "play_addr": {"width": 1080, "height": 1920,
+                          "data_size": 4000000,
+                          "url_list": [
+                              "https://v16-webapp-prime.tiktokcdn-us.com/app-play.mp4?x=1"]},
+            "download_addr": {"width": 1080, "height": 1920,
+                              "data_size": 4000000,
+                              "url_list": [
+                                  "https://v16-webapp-prime.tiktokcdn-us.com/app-download.mp4?x=1"]},
+            "bit_rate": [
+                {"bit_rate": 900000, "gear_name": "normal_720_0",
+                 "format": "mp4", "codec_type": "h264",
+                 "play_addr": {"width": 720, "height": 1280,
+                               "data_size": 2000000,
+                               "url_list": [
+                                   "https://v16-webapp-prime.tiktokcdn-us.com/app-v720.mp4?x=1"]}},
+                {"bit_rate": 1800000, "gear_name": "normal_1080_0",
+                 "format": "mp4", "codec_type": "h264",
+                 "play_addr": {"width": 1080, "height": 1920,
+                               "data_size": 4000000,
+                               "url_list": [
+                                   "https://v16-webapp-prime.tiktokcdn-us.com/app-v1080.mp4?x=1"]}},
+            ],
+        },
+    }
+
+
+def make_aweme_photo(post_id="7714212528582167815"):
+    return {
+        "aweme_id": post_id,
+        "desc": "app photos",
+        "author": {"unique_id": "joseandrade87717", "nickname": "josjes"},
+        "image_post": {
+            "title": "",
+            "images": [
+                {"display_image": {"width": 1080, "height": 1350,
+                                   "url_list": [
+                                       "https://p16-common-sign.tiktokcdn-us.com/a.jpeg?x=1",
+                                       "https://p19-common-sign.tiktokcdn-us.com/a.jpeg?x=1"]},
+                 "thumbnail": {"url_list": [
+                     "https://p16-common-sign.tiktokcdn-us.com/a-thumb.jpeg?x=1"]}},
+                {"display_image": {"width": 1080, "height": 1350,
+                                   "url_list": [
+                                       "https://p16-common-sign.tiktokcdn-us.com/b.webp?x=1"]}},
+            ],
+        },
+        "music": {"id": 1, "title": "song", "duration": 10,
+                  "play_url": {"url_list": ["https://example.invalid/s.mp3"]}},
+        "video": {"duration": 0},
+    }
+
+
+def frontier_html(aweme):
+    data = {"data": {"aweme_detail": aweme}}
+    return ('<html><script id="__FRONTIER__" type="application/json">'
+            + json.dumps(data) + "</script></html>")
+
+
+def wall_html():
+    return universal_html(
+        None, status_code=10204, status_message="login required")
+
+
+class FallbackRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.ext = TikTokExtractor()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.outdir = self.tmp.name
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _cookies_file(self):
+        path = os.path.join(self.outdir, "cookies.txt")
+        with open(path, "w") as fh:
+            fh.write(".tiktok.com\tTRUE\t/\tTRUE\t9999999999\t"
+                     "sessionid\tabc123\n")
+        return path
+
+    def _handler(self, embed=None, web=None, app16=None, app22=None,
+                 oembed=None):
+        def handler(request):
+            url = request.full_url
+            if "/embed/v2/" in url:
+                if embed is None:
+                    raise HTTPError(url, 403, "Forbidden", hdrs=None, fp=None)
+                return embed(request)
+            if "/api/item/detail/" in url:
+                if web is None:
+                    return FakeResponse(b"", url=url)
+                return web(request)
+            if "api16-normal-c-useast1a.tiktokv.com" in url:
+                if app16 is None:
+                    return FakeResponse(json.dumps(
+                        {"status_code": 5, "status_msg": "blocked"}),
+                        url=url)
+                return app16(request)
+            if "api22-normal-c-useast2a.tiktokv.com" in url:
+                if app22 is None:
+                    return FakeResponse(b"<html>blocked</html>", url=url)
+                return app22(request)
+            if "/oembed" in url:
+                if oembed is None:
+                    raise HTTPError(url, 404, "Not Found", hdrs=None, fp=None)
+                return oembed(request)
+            if "tiktokcdn" in url:
+                content_type = ("image/jpeg" if ".jpeg" in url
+                                else "video/mp4")
+                body = b"media-bytes:" + url.encode()[-20:]
+                return FakeResponse(
+                    body, url=url,
+                    headers={"Content-Type": content_type,
+                             "Content-Length": str(len(body))})
+            return FakeResponse(wall_html(), url=url)
+        return handler
+
+    def test_embed_frontier_after_www_wall(self):
+        calls = []
+        handler = self._handler(embed=lambda request: FakeResponse(
+            frontier_html(make_aweme_video()), url=request.full_url))
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, calls)), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(
+                VIDEO_URL, cookies_path=self._cookies_file())
+        self.assertEqual(info["title"], "app video #fyp")
+        self.assertEqual(info["uploader"], "someone")
+        self.assertEqual(info["duration"], 21)
+        self.assertEqual(info["view_count"], 54321)
+        embed_calls = [c for c in calls if "/embed/v2/" in c["url"]]
+        self.assertEqual(
+            embed_calls[0]["url"],
+            "https://www.tiktok.com/embed/v2/7300000000000000001")
+        self.assertIn("sessionid=abc123", embed_calls[0]["cookie"])
+        self.assertEqual(
+            [name for name, _status in self.ext._last_routes],
+            ["www", "embed", "oembed"])
+        self.assertIn("10204", self.ext._last_routes[0][1])
+        self.assertEqual(self.ext._last_routes[1][1], "ok")
+
+    def test_embed_regex_video_urls_and_meta(self):
+        page = (
+            '<html><head>'
+            '<meta property="og:description" content="regex desc">'
+            '<meta property="og:image" '
+            'content="https://cdn.example/cover.jpeg">'
+            '<meta name="twitter:creator" content="@someone">'
+            '<meta property="og:video" '
+            'content="https://cdn.example/og.mp4?x=1&amp;y=2">'
+            '</head><body><script>var x = {"playAddr":'
+            '"https:\\/\\/cdn.example\\/play.mp4?x=1\\u0026y=2"};'
+            "</script></body></html>")
+        item, status = tiktok._parse_embed(page, "7300000000000000001")
+        self.assertEqual(status, "ok")
+        self.assertEqual(item["desc"], "regex desc")
+        self.assertEqual(tiktok._author_name(item), "someone")
+        urls = tiktok._video_variants(item)[0]["urls"]
+        self.assertIn("https://cdn.example/og.mp4?x=1&y=2", urls)
+        self.assertIn("https://cdn.example/play.mp4?x=1&y=2", urls)
+        assignment = ("<script>window.__FRONTIER__ = "
+                      + json.dumps({"aweme_detail": make_aweme_video()})
+                      + ";</script>")
+        item, status = tiktok._parse_embed(
+            assignment, "7300000000000000001")
+        self.assertEqual(status, "ok")
+        self.assertEqual(item["desc"], "app video #fyp")
+
+    def test_web_api_after_embed_fails(self):
+        calls = []
+        payload = {"status_code": 0, "itemInfo": {
+            "itemStruct": make_video_item()}}
+
+        def web(request):
+            return FakeResponse(json.dumps(payload), url=request.full_url)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(web=web), calls)), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(
+                VIDEO_URL, cookies_path=self._cookies_file())
+        self.assertEqual(info["title"], "hello video #fyp")
+        web_calls = [c for c in calls if "/api/item/detail/" in c["url"]]
+        query = parse_qs(urlparse(web_calls[0]["url"]).query)
+        self.assertEqual(query["itemId"], ["7300000000000000001"])
+        self.assertEqual(query["aid"], ["1988"])
+        self.assertEqual(query["app_name"], ["tiktok_web"])
+        self.assertIn("sessionid=abc123", web_calls[0]["cookie"])
+        self.assertEqual(
+            [name for name, _status in self.ext._last_routes],
+            ["www", "embed", "web-api", "oembed"])
+        self.assertIn("HTTP 403", self.ext._last_routes[1][1])
+
+    def test_app_api16_aweme_list_no_cookies_to_tiktokv(self):
+        calls = []
+        payload = {"status_code": 0, "aweme_list": [make_aweme_video()]}
+
+        def app16(request):
+            return FakeResponse(json.dumps(payload), url=request.full_url)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(app16=app16), calls)), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(
+                VIDEO_URL, cookies_path=self._cookies_file())
+        self.assertEqual(info["title"], "app video #fyp")
+        self.assertEqual(info["duration"], 21)
+        self.assertIn("cover.jpeg", info["thumbnail"])
+        gear_ids = [f["format_id"] for f in info["formats"]]
+        self.assertIn("normal_720_0", gear_ids)
+        self.assertIn("normal_1080_0", gear_ids)
+        app_calls = [c for c in calls if "tiktokv.com" in c["url"]]
+        self.assertEqual(len(app_calls), 1)
+        self.assertIn("api16-normal-c-useast1a.tiktokv.com/aweme/v1/feed/",
+                      app_calls[0]["url"])
+        query = parse_qs(urlparse(app_calls[0]["url"]).query)
+        self.assertEqual(query["aweme_id"], ["7300000000000000001"])
+        self.assertEqual(query["aid"], ["1233"])
+        self.assertIsNone(app_calls[0]["cookie"])
+        self.assertIn("com.zhiliaoapp.musically", app_calls[0]["ua"])
+        web_calls = [c for c in calls if "/api/item/detail/" in c["url"]]
+        self.assertIn("sessionid=abc123", web_calls[0]["cookie"])
+        self.assertEqual(
+            [name for name, _status in self.ext._last_routes],
+            ["www", "embed", "web-api", "app-api-16", "oembed"])
+        self.assertIn("empty response", self.ext._last_routes[2][1])
+
+    def test_app_api22_image_post_after_app16_fails(self):
+        calls = []
+        payload = {"status_code": 0, "aweme_detail": make_aweme_photo()}
+
+        def app22(request):
+            return FakeResponse(json.dumps(payload), url=request.full_url)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(app22=app22), calls)), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(
+                PHOTO_URL, cookies_path=self._cookies_file())
+        self.assertEqual(info["title"], "app photos")
+        self.assertEqual(info["photo_count"], 2)
+        self.assertEqual(info["uploader"], "joseandrade87717")
+        app_calls = [c for c in calls if "tiktokv.com" in c["url"]]
+        self.assertEqual(len(app_calls), 2)
+        self.assertIn("api22-normal-c-useast2a.tiktokv.com", app_calls[1]["url"])
+        self.assertTrue(all(c["cookie"] is None for c in app_calls))
+        self.assertIn("statusCode 5", self.ext._last_routes[3][1])
+        self.assertEqual(self.ext._last_routes[4], ("app-api-22", "ok"))
+
+    def test_app_route_downloads_direct_video(self):
+        payload = {"status_code": 0, "aweme_list": [make_aweme_video()]}
+
+        def app16(request):
+            return FakeResponse(json.dumps(payload), url=request.full_url)
+
+        def handler(request):
+            url = request.full_url
+            if "tiktokcdn" in url:
+                body = b"app-mp4-bytes"
+                return video_response(body, url)
+            return self._handler(app16=app16)(request)
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_download_video",
+                             side_effect=AssertionError("yt-dlp called")):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertTrue(ok, message)
+        self.assertEqual(
+            os.listdir(self.outdir),
+            ["app video #fyp [7300000000000000001].mp4"])
+
+    def test_oembed_enriches_embed_metadata(self):
+        page = ('<html><head><meta property="og:video" '
+                'content="https://cdn.example/og.mp4?x=1"></head></html>')
+        oembed_payload = {
+            "title": "oembed title",
+            "author_name": "Some One",
+            "author_url": "https://www.tiktok.com/@someone",
+            "thumbnail_url": "https://cdn.example/thumb.jpeg",
+            "html": '<blockquote data-video-id="7300000000000000001">',
+        }
+        handler = self._handler(
+            embed=lambda request: FakeResponse(page, url=request.full_url),
+            oembed=lambda request: FakeResponse(
+                json.dumps(oembed_payload), url=request.full_url))
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_extract_info_ytdlp",
+                             side_effect=AssertionError("yt-dlp called")):
+            info = self.ext.extract_info(VIDEO_URL)
+        self.assertEqual(info["title"], "oembed title")
+        self.assertEqual(info["uploader"], "someone")
+        self.assertEqual(info["thumbnail"], "https://cdn.example/thumb.jpeg")
+        self.assertEqual(self.ext._last_routes[-1],
+                         ("oembed", "ok (metadata)"))
+
+    def test_all_routes_fail_diagnostics(self):
+        def fake_ytdlp(url, cookies_path=None):
+            return {"error": "Your IP address is blocked", "formats": []}
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(), [])), \
+                patch.object(self.ext, "_extract_info_ytdlp", fake_ytdlp):
+            info = self.ext.extract_info(VIDEO_URL)
+        error = info["error"]
+        self.assertIn("statusCode 10204", error)
+        self.assertIn("Routes tried:", error)
+        for fragment in ("www:", "embed: HTTP 403",
+                         "web-api: empty response",
+                         "app-api-16: statusCode 5 blocked",
+                         "app-api-22: non-JSON response",
+                         "oembed: HTTP 404",
+                         "yt-dlp fallback also failed"):
+            self.assertIn(fragment, error)
+        positions = [error.index(name) for name in (
+            "www:", "embed:", "web-api:", "app-api-16:", "app-api-22:",
+            "oembed:")]
+        self.assertEqual(positions, sorted(positions))
+
+    def test_oembed_metadata_only_in_diagnostics(self):
+        oembed_payload = {
+            "title": "only metadata",
+            "author_url": "https://www.tiktok.com/@someone",
+            "thumbnail_url": "https://cdn.example/thumb.jpeg",
+        }
+        handler = self._handler(
+            oembed=lambda request: FakeResponse(
+                json.dumps(oembed_payload), url=request.full_url))
+
+        def fake_video(url, outdir, fmt, cookies_path, progress_cb):
+            return False, "yt-dlp failed: blocked"
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(handler, [])), \
+                patch.object(self.ext, "_download_video", fake_video):
+            ok, message = self.ext.download(VIDEO_URL, self.outdir, "best")
+        self.assertFalse(ok)
+        self.assertIn("oembed: ok (metadata only, no media urls)", message)
+        self.assertIn("Routes tried:", message)
+
+    def test_wrong_aweme_id_rejected(self):
+        payload = {"status_code": 0, "aweme_list": [
+            make_aweme_video(post_id="7999999999999999999")]}
+
+        def app16(request):
+            return FakeResponse(json.dumps(payload), url=request.full_url)
+
+        def fake_ytdlp(url, cookies_path=None):
+            return {"title": "from ytdlp", "formats": []}
+
+        with patch("extractors.sites.tiktok.urlopen",
+                   make_opener(self._handler(app16=app16), [])), \
+                patch.object(self.ext, "_extract_info_ytdlp", fake_ytdlp):
+            info = self.ext.extract_info(VIDEO_URL)
+        self.assertEqual(info["title"], "from ytdlp")
+        self.assertIn("no post data", self.ext._last_routes[3][1])
+
+    def test_normalize_aweme_variants_and_images(self):
+        item = tiktok._normalize_aweme(make_aweme_video())
+        variants = tiktok._video_variants(item)
+        self.assertEqual(tiktok._duration_seconds(item), 21)
+        self.assertEqual(tiktok._author_name(item), "someone")
+        urls = [url for variant in variants for url in variant["urls"]]
+        self.assertTrue(any("app-play.mp4" in url for url in urls))
+        self.assertTrue(any("app-download.mp4" in url for url in urls))
+        self.assertTrue(any("app-v720.mp4" in url for url in urls))
+        self.assertEqual(
+            tiktok._music_urls(item),
+            ["https://sf16-ies-music.tiktokcdn-us.com/song.mp3?x=1"])
+        photo = tiktok._normalize_aweme(make_aweme_photo())
+        image_lists = tiktok._image_url_lists(photo)
+        self.assertEqual(len(image_lists), 2)
+        self.assertEqual(len(image_lists[0]), 2)
+        self.assertIn("a.jpeg", image_lists[0][0])
 
 
 if __name__ == "__main__":

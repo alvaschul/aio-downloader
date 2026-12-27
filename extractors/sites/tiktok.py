@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import os
 import re
@@ -5,7 +6,7 @@ import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.error import HTTPError
-from urllib.parse import urlparse
+from urllib.parse import quote, urlencode, urlparse
 from urllib.request import Request, urlopen
 
 from .. import impersonation
@@ -19,6 +20,15 @@ MOBILE_UA = (
 DESKTOP_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+)
+APP_UA = (
+    "com.zhiliaoapp.musically/2023405030 (Linux; U; Android 13; en_US; "
+    "SM-G991B; Build/TP1A.220624.014; Cronet/TTNetVersion:0d47cc8a "
+    "2023-08-14 QuicVersion:5f77a5c7 2023-07-25)"
+)
+APP_API_HOSTS = (
+    ("app-api-16", "api16-normal-c-useast1a.tiktokv.com"),
+    ("app-api-22", "api22-normal-c-useast2a.tiktokv.com"),
 )
 SHORT_HOSTS = frozenset({"vt.tiktok.com", "vm.tiktok.com", "t.tiktok.com"})
 DETAIL_KEYS = (
@@ -587,13 +597,13 @@ def _duration_seconds(item: Dict[str, Any]) -> int:
 
 def _cover_url(item: Dict[str, Any]) -> Optional[str]:
     video = item.get("video")
-    if not isinstance(video, dict):
-        return None
-    for key in ("cover", "originCover", "dynamicCover", "thumbnail"):
-        urls = _media_urls(video.get(key))
-        if urls:
-            return urls[0]
-    return None
+    if isinstance(video, dict):
+        for key in ("cover", "originCover", "dynamicCover", "thumbnail"):
+            urls = _media_urls(video.get(key))
+            if urls:
+                return urls[0]
+    urls = _media_urls(item.get("thumbnail"))
+    return urls[0] if urls else None
 
 
 def _media_filename(item: Dict[str, Any], url: str = "") -> str:
@@ -663,6 +673,343 @@ def _speed_label(bytes_per_second: float) -> str:
     return f"{bytes_per_second:.0f} B/s"
 
 
+def _usable_item(item: Optional[Dict[str, Any]]) -> bool:
+    return bool(item and (_image_url_lists(item) or _video_variants(item)))
+
+
+def _short_status(text: Any, limit: int = 140) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(cleaned) > limit:
+        cleaned = cleaned[:limit - 1].rstrip() + "…"
+    return cleaned or "failed"
+
+
+def _routes_summary(routes: List[Tuple[str, str]]) -> str:
+    return "; ".join(f"{name}: {status}" for name, status in routes)
+
+
+def _json_status(data: Any) -> Tuple[Optional[int], str]:
+    if not isinstance(data, dict):
+        return None, ""
+    code = _first_value(data, ("status_code", "statusCode", "status"))
+    try:
+        code = int(code) if code is not None else None
+    except (TypeError, ValueError):
+        code = None
+    message = str(_first_value(
+        data, ("status_msg", "status_message", "statusMessage",
+               "statusMsg", "message")) or "").strip()
+    return code, message
+
+
+def _addr_dict(value: Any) -> Dict[str, Any]:
+    urls = _media_urls(value)
+    result: Dict[str, Any] = {"urlList": urls}
+    if isinstance(value, dict):
+        width = _first_value(value, ("width", "Width"))
+        height = _first_value(value, ("height", "Height"))
+        size = _first_value(
+            value, ("data_size", "dataSize", "DataSize", "size"))
+        if width is not None:
+            result["width"] = width
+        if height is not None:
+            result["height"] = height
+        if size is not None:
+            result["dataSize"] = size
+    return result
+
+
+def _normalize_aweme(node: Any, expected_id: Optional[str] = None
+                     ) -> Optional[Dict[str, Any]]:
+    if not isinstance(node, dict) or not node:
+        return None
+    nested = node.get("itemStruct") or node.get("aweme_detail")
+    if isinstance(nested, dict) and nested is not node:
+        return _normalize_aweme(nested, expected_id)
+    post_id = str(node.get("aweme_id") or node.get("id")
+                  or expected_id or "").strip()
+    author_raw = node.get("author")
+    if isinstance(author_raw, dict):
+        author = {
+            "uniqueId": str(_first_value(
+                author_raw, ("unique_id", "uniqueId", "unique_name"))
+                or "").strip().lstrip("@"),
+            "nickname": str(author_raw.get("nickname") or "").strip(),
+        }
+    elif isinstance(author_raw, str):
+        author = {"uniqueId": author_raw.strip().lstrip("@"), "nickname": ""}
+    else:
+        author = {"uniqueId": "", "nickname": ""}
+    video_raw = node.get("video") if isinstance(node.get("video"), dict) else {}
+    duration = _as_int(_first_value(video_raw, ("duration", "Duration")))
+    snake = bool(node.get("aweme_id") or "play_addr" in video_raw
+                 or "image_post" in node or "image_post_info" in node)
+    if duration is not None and duration > 1000 and snake:
+        duration = round(duration / 1000)
+    bitrate_info = []
+    bit_rate = _first_value(
+        video_raw, ("bit_rate", "bitRate", "bitrateInfo", "bitrate_info"))
+    if isinstance(bit_rate, dict):
+        bit_rate = [bit_rate]
+    if isinstance(bit_rate, list):
+        for entry in bit_rate:
+            if not isinstance(entry, dict):
+                continue
+            play_addr = _first_value(
+                entry, ("play_addr", "playAddr", "PlayAddr"))
+            bitrate_info.append({
+                "Bitrate": _first_value(
+                    entry, ("bit_rate", "bitrate", "Bitrate")),
+                "GearName": _first_value(
+                    entry, ("gear_name", "gearName", "GearName")),
+                "CodecType": _first_value(
+                    entry, ("codec_type", "codecType", "CodecType")),
+                "Format": _first_value(entry, ("format", "Format")),
+                "PlayAddr": _addr_dict(play_addr),
+            })
+    cover = None
+    for key in ("cover", "origin_cover", "originCover", "dynamic_cover",
+                "dynamicCover", "thumbnail"):
+        urls = _media_urls(video_raw.get(key))
+        if urls:
+            cover = urls[0]
+            break
+    video = {
+        "id": str(video_raw.get("id") or post_id),
+        "duration": duration or 0,
+        "width": _first_value(video_raw, ("width", "Width")),
+        "height": _first_value(video_raw, ("height", "Height")),
+        "ratio": video_raw.get("ratio"),
+        "cover": cover,
+        "playAddr": _addr_dict(_first_value(
+            video_raw, ("play_addr", "playAddr", "PlayAddr",
+                        "play_addr_h264"))),
+        "downloadAddr": _addr_dict(_first_value(
+            video_raw, ("download_addr", "downloadAddr", "DownloadAddr"))),
+        "bitrateInfo": bitrate_info,
+    }
+    image_post_raw = _first_value(
+        node, ("image_post", "image_post_info", "imagePost"))
+    images_raw = []
+    image_title = ""
+    if isinstance(image_post_raw, dict):
+        images_raw = image_post_raw.get("images") or []
+        image_title = str(image_post_raw.get("title") or "").strip()
+    elif isinstance(node.get("images"), list):
+        images_raw = node["images"]
+    images = []
+    if isinstance(images_raw, list):
+        for image in images_raw:
+            if not isinstance(image, dict):
+                continue
+            urls: List[str] = []
+            for key in ("display_image", "displayImage", "imageURL",
+                        "thumbnail", "owner_watermark_image",
+                        "user_watermark_image", "image_url", "url_list",
+                        "urlList"):
+                urls = _media_urls(image.get(key))
+                if urls:
+                    break
+            if urls:
+                images.append({"imageURL": {"urlList": urls}})
+    music_raw = node.get("music") if isinstance(node.get("music"), dict) else {}
+    music_urls = _media_urls(_first_value(
+        music_raw, ("play_url", "playUrl", "play_uri", "playUri", "url")))
+    music = {
+        "id": str(music_raw.get("id") or music_raw.get("id_str") or ""),
+        "title": str(music_raw.get("title") or "").strip(),
+        "duration": _as_int(music_raw.get("duration")) or 0,
+        "playUrl": music_urls[0] if music_urls else "",
+    }
+    stats_raw = _first_value(node, ("statistics", "stats"))
+    stats = {}
+    if isinstance(stats_raw, dict):
+        stats = {"playCount": _first_value(
+            stats_raw, ("play_count", "playCount", "view_count",
+                        "viewCount"))}
+    item: Dict[str, Any] = {
+        "id": post_id,
+        "desc": str(node.get("desc") or node.get("description") or "").strip(),
+        "author": author,
+        "stats": stats,
+        "music": music,
+        "video": video,
+    }
+    if images:
+        item["imagePost"] = {"images": images, "title": image_title}
+    thumbnail_urls = _media_urls(node.get("thumbnail"))
+    if thumbnail_urls:
+        item["thumbnail"] = thumbnail_urls[0]
+    elif cover:
+        item["thumbnail"] = cover
+    return item
+
+
+def _collect_aweme_candidates(node: Any, found: List[Dict[str, Any]],
+                              depth: int = 0) -> None:
+    if depth > 40:
+        return
+    if isinstance(node, dict):
+        has_media = any(key in node for key in (
+            "video", "image_post", "image_post_info", "imagePost",
+            "images"))
+        has_identity = bool(
+            node.get("aweme_id") or node.get("desc")
+            or isinstance(node.get("author"), (dict, str)))
+        if has_media and has_identity:
+            found.append(node)
+        for value in node.values():
+            _collect_aweme_candidates(value, found, depth + 1)
+    elif isinstance(node, list):
+        for value in node:
+            _collect_aweme_candidates(value, found, depth + 1)
+
+
+def _pick_aweme(data: Any, expected_id: Optional[str] = None,
+                allow_no_id: bool = False) -> Optional[Dict[str, Any]]:
+    candidates: List[Dict[str, Any]] = []
+    _collect_aweme_candidates(data, candidates)
+    best = None
+    best_score = None
+    for candidate in candidates:
+        raw_id = str(candidate.get("aweme_id") or candidate.get("id")
+                     or "").strip()
+        if expected_id and raw_id and raw_id != expected_id:
+            continue
+        if expected_id and not raw_id and not allow_no_id:
+            continue
+        item = _normalize_aweme(candidate, expected_id)
+        if not item:
+            continue
+        score = (
+            1 if expected_id and raw_id == expected_id else 0,
+            1 if _usable_item(item) else 0,
+            len(_image_url_lists(item)) + len(_video_variants(item)),
+            1 if item.get("desc") else 0,
+            1 if _author_name(item) else 0,
+        )
+        if best_score is None or score > best_score:
+            best = item
+            best_score = score
+    return best
+
+
+def _parse_api_payload(data: Any, expected_id: Optional[str] = None
+                       ) -> Tuple[Optional[Dict[str, Any]], str]:
+    if not isinstance(data, dict):
+        return None, "unexpected response"
+    item = _pick_aweme(data, expected_id)
+    if item and _usable_item(item):
+        return item, "ok"
+    code, message = _json_status(data)
+    if code not in (None, 0):
+        suffix = f" {message}" if message else ""
+        return item, _short_status(f"statusCode {code}{suffix}")
+    if item:
+        return item, "post data without media urls"
+    return None, "no post data in response"
+
+
+def _meta_content(page: str, name: str) -> str:
+    patterns = (
+        r'<meta[^>]+(?:property|name)=["\']' + re.escape(name)
+        + r'["\'][^>]+content=["\']([^"\']*)["\']',
+        r'<meta[^>]+content=["\']([^"\']*)["\'][^>]+(?:property|name)=["\']'
+        + re.escape(name) + r'["\']',
+    )
+    for pattern in patterns:
+        match = re.search(pattern, page or "", re.I)
+        if match:
+            return html_lib.unescape(match.group(1)).strip()
+    return ""
+
+
+def _frontier_data(page: str) -> Any:
+    data, present = _script_json(page, "__FRONTIER__")
+    if present and data is not None:
+        return data
+    match = re.search(r"__FRONTIER__\s*=\s*", page or "")
+    if not match:
+        return None
+    start = page.find("{", match.end())
+    if start < 0:
+        return None
+    try:
+        data, _end = json.JSONDecoder().raw_decode(page[start:])
+    except ValueError:
+        return None
+    return data
+
+
+def _parse_embed(page: str, expected_id: Optional[str] = None
+                 ) -> Tuple[Optional[Dict[str, Any]], str]:
+    item, error = _parse_item(page, expected_id)
+    item_id = str(item.get("id") or "") if item else ""
+    if item and expected_id and item_id and item_id != expected_id:
+        return None, f"wrong post id {item_id}"
+    if item and _usable_item(item):
+        return _normalize_aweme(item, expected_id) or item, "ok"
+    structured = item
+    for data in (_frontier_data(page),
+                 _script_json(page, "__NEXT_DATA__")[0]):
+        if data is None:
+            continue
+        candidate = _pick_aweme(data, expected_id, allow_no_id=True)
+        if candidate and _usable_item(candidate):
+            return candidate, "ok"
+        if candidate and structured is None:
+            structured = candidate
+    text = (page or "").replace("\\/", "/").replace("\\u0026", "&")
+    text = text.replace("&amp;", "&")
+    urls: List[str] = []
+    for name in ("og:video:secure_url", "og:video",
+                 "twitter:player:stream"):
+        value = _meta_content(text, name)
+        if value.startswith("http"):
+            urls.append(value)
+    for pattern in (
+            r'"(?:playAddr|downloadAddr|play_addr|download_addr)"'
+            r'\s*:\s*"(https?://[^"]+)"',
+            r'<(?:video|source)[^>]+src=["\'](https?://[^"\']+)["\']',
+            r'(https?://[^\s"\'<>]+?\.mp4(?:\?[^\s"\'<>]*)?)'):
+        for match in re.finditer(pattern, text):
+            urls.append(match.group(1))
+    urls = [url for url in dict.fromkeys(urls)
+            if ".mpd" not in urlparse(url).path.lower()
+            and ".m3u8" not in urlparse(url).path.lower()]
+    if urls:
+        author = _meta_content(text, "twitter:creator").lstrip("@")
+        if not author:
+            match = re.search(
+                r"tiktok\.com/@([\w.-]+)/(?:video|photo)/"
+                + re.escape(expected_id or r"\d+"), text)
+            author = match.group(1) if match else ""
+        desc = (_meta_content(text, "og:description")
+                or _meta_content(text, "og:title"))
+        embed_item = {
+            "id": expected_id or "",
+            "desc": desc,
+            "author": {"uniqueId": author, "nickname": ""},
+            "video": {
+                "duration": 0,
+                "cover": _meta_content(text, "og:image") or None,
+                "playAddr": {"urlList": urls},
+                "downloadAddr": {"urlList": []},
+                "bitrateInfo": [],
+            },
+        }
+        if structured:
+            if not embed_item["desc"]:
+                embed_item["desc"] = structured.get("desc") or ""
+            if not author:
+                embed_item["author"] = structured.get("author") or {
+                    "uniqueId": "", "nickname": ""}
+        return embed_item, "ok"
+    if structured:
+        return structured, "post data without media urls"
+    return None, _short_status(error or "no post data in embed page")
+
+
 class TikTokExtractor(BaseExtractor):
 
     info = ExtractorInfo(
@@ -679,6 +1026,7 @@ class TikTokExtractor(BaseExtractor):
     def __init__(self):
         super().__init__()
         self._page_cookies: Optional[str] = None
+        self._last_routes: List[Tuple[str, str]] = []
 
     def can_extract(self, url: str) -> bool:
         host = _host(url)
@@ -724,47 +1072,319 @@ class TikTokExtractor(BaseExtractor):
                 continue
         return url
 
+    def _http_get(self, url: str, headers: Dict[str, str],
+                  timeout: int = 20, capture_cookies: bool = False
+                  ) -> Tuple[Optional[str], str, Optional[int],
+                             Optional[str]]:
+        try:
+            request = Request(url, headers=headers)
+            with urlopen(request, timeout=timeout) as response:
+                if capture_cookies and _host(url).endswith("tiktok.com"):
+                    self._capture_cookies(response)
+                final_url = response.geturl() or url
+                body = response.read().decode("utf-8", "ignore")
+            return body, final_url, 200, None
+        except HTTPError as exc:
+            body = ""
+            try:
+                raw = exc.read()
+                if raw:
+                    body = raw.decode("utf-8", "ignore")
+            except Exception:
+                body = ""
+            return body, getattr(exc, "url", None) or url, exc.code, \
+                f"HTTP {exc.code}"
+        except Exception as exc:
+            return None, url, None, _short_status(exc)
+
+    def _route_embed(self, post_id: str,
+                     cookies_path: Optional[str] = None
+                     ) -> Tuple[Optional[Dict[str, Any]], str]:
+        url = f"https://www.tiktok.com/embed/v2/{post_id}"
+        body, _final, _code, http_error = self._http_get(
+            url, self._headers(DESKTOP_UA, cookies_path),
+            timeout=20, capture_cookies=True)
+        if not body:
+            return None, http_error or "empty response"
+        item, status = _parse_embed(body, post_id)
+        if item and _usable_item(item):
+            return item, "ok"
+        if status.startswith("Could not find TikTok post data"):
+            status = "no post data in embed page (login wall/blocked region)"
+        if http_error:
+            status = f"{http_error}; {status}"
+        return item, _short_status(status)
+
+    def _route_web_api(self, post_id: str, page_url: str = "",
+                       cookies_path: Optional[str] = None
+                       ) -> Tuple[Optional[Dict[str, Any]], str]:
+        params = {
+            "itemId": post_id,
+            "aid": "1988",
+            "app_name": "tiktok_web",
+            "device_platform": "web_pc",
+            "device_type": "web_h264",
+            "os": "windows",
+            "region": "US",
+            "priority_region": "US",
+            "language": "en",
+            "webcast_language": "en",
+            "referer": "https://www.tiktok.com/",
+            "cookie_enabled": "true",
+            "screen_width": "1920",
+            "screen_height": "1080",
+            "browser_language": "en-US",
+            "browser_platform": "Win32",
+            "browser_name": "Mozilla",
+            "browser_version": DESKTOP_UA,
+            "browser_online": "true",
+            "tz_name": "UTC",
+            "is_fullscreen": "false",
+            "is_page_visible": "true",
+            "focus_state": "true",
+            "is_non_personalized": "false",
+            "history_len": "2",
+            "battery_info": "1",
+        }
+        url = ("https://www.tiktok.com/api/item/detail/?"
+               + urlencode(params))
+        headers = self._headers(DESKTOP_UA, cookies_path)
+        headers["Accept"] = "application/json, text/plain, */*"
+        headers["Referer"] = page_url or "https://www.tiktok.com/"
+        body, _final, _code, http_error = self._http_get(
+            url, headers, timeout=20, capture_cookies=True)
+        if not body or not body.strip():
+            return None, http_error or "empty response"
+        try:
+            data = json.loads(body)
+        except ValueError:
+            status = "non-JSON response"
+            return None, f"{http_error}; {status}" if http_error else status
+        item, status = _parse_api_payload(data, post_id)
+        if item and _usable_item(item):
+            return item, "ok"
+        if http_error:
+            status = f"{http_error}; {status}"
+        return item, _short_status(status)
+
+    def _route_app_api(self, host: str, post_id: str
+                       ) -> Tuple[Optional[Dict[str, Any]], str]:
+        params = {
+            "aweme_id": post_id,
+            "aid": "1233",
+            "app_name": "musical_ly",
+            "version_code": "340503",
+            "version_name": "34.5.3",
+            "channel": "googleplay",
+            "device_platform": "android",
+            "device_type": "SM-G991B",
+            "os_version": "13",
+            "language": "en",
+            "region": "US",
+            "sys_region": "US",
+            "carrier_region": "US",
+            "timezone_name": "UTC",
+            "device_id": "null",
+        }
+        url = f"https://{host}/aweme/v1/feed/?" + urlencode(params)
+        headers = {
+            "User-Agent": APP_UA,
+            "Accept": "application/json",
+            "Accept-Language": "en-US",
+        }
+        body, _final, _code, http_error = self._http_get(
+            url, headers, timeout=20, capture_cookies=False)
+        if not body or not body.strip():
+            return None, http_error or "empty response"
+        try:
+            data = json.loads(body)
+        except ValueError:
+            status = "non-JSON response"
+            return None, f"{http_error}; {status}" if http_error else status
+        item, status = _parse_api_payload(data, post_id)
+        if item and _usable_item(item):
+            return item, "ok"
+        if http_error:
+            status = f"{http_error}; {status}"
+        return item, _short_status(status)
+
+    def _route_oembed(self, post_id: str, page_url: str = "",
+                      cookies_path: Optional[str] = None,
+                      item: Optional[Dict[str, Any]] = None
+                      ) -> Tuple[Optional[Dict[str, Any]], str]:
+        if page_url and post_id in page_url and (
+                "/video/" in page_url or "/photo/" in page_url):
+            canonical = page_url.split("?", 1)[0]
+        else:
+            canonical = f"https://www.tiktok.com/@_/video/{post_id}"
+        url = ("https://www.tiktok.com/oembed?url="
+               + quote(canonical, safe=""))
+        headers = self._headers(DESKTOP_UA, cookies_path)
+        headers["Accept"] = "application/json, text/plain, */*"
+        body, _final, _code, http_error = self._http_get(
+            url, headers, timeout=20, capture_cookies=True)
+        if not body or not body.strip():
+            return item, http_error or "empty response"
+        try:
+            data = json.loads(body)
+        except ValueError:
+            status = "non-JSON response"
+            return item, f"{http_error}; {status}" if http_error else status
+        if not isinstance(data, dict) or not (
+                data.get("title") or data.get("author_name")
+                or data.get("thumbnail_url")):
+            code, message = _json_status(data)
+            if code not in (None, 0):
+                suffix = f" {message}" if message else ""
+                return item, _short_status(f"statusCode {code}{suffix}")
+            if isinstance(data, dict) and data.get("html"):
+                return item, "ok (embed html only, no metadata/media urls)"
+            return item, http_error or "no metadata in response"
+        author = ""
+        author_url = str(data.get("author_url") or "")
+        match = re.search(r"tiktok\.com/@([\w.-]+)", author_url)
+        if match:
+            author = match.group(1)
+        elif data.get("author_name"):
+            author = str(data["author_name"]).strip().lstrip("@")
+        enriched = item if item is not None else {
+            "id": post_id,
+            "desc": "",
+            "author": {"uniqueId": "", "nickname": ""},
+            "video": {"duration": 0},
+        }
+        if not str(enriched.get("desc") or "").strip() and data.get("title"):
+            enriched["desc"] = str(data["title"]).strip()
+        if not _author_name(enriched) and author:
+            enriched["author"] = {"uniqueId": author, "nickname": ""}
+        if not _cover_url(enriched) and data.get("thumbnail_url"):
+            enriched["thumbnail"] = str(data["thumbnail_url"]).strip()
+        if _usable_item(enriched):
+            return enriched, "ok (metadata)"
+        return enriched, "ok (metadata only, no media urls)"
+
+    def _enrich_oembed(self, item: Dict[str, Any], post_id: str,
+                       page_url: str,
+                       cookies_path: Optional[str],
+                       routes: List[Tuple[str, str]]) -> Dict[str, Any]:
+        needs_metadata = (
+            not str(item.get("desc") or "").strip()
+            or not _author_name(item)
+            or (bool(_video_variants(item)) and not _cover_url(item)))
+        if not needs_metadata:
+            routes.append(("oembed", "skipped (metadata complete)"))
+            return item
+        enriched, status = self._route_oembed(
+            post_id, page_url, cookies_path, item=item)
+        routes.append(("oembed", status))
+        return enriched or item
+
     def _fetch_item(self, url: str, cookies_path: Optional[str] = None
                     ) -> Tuple[Optional[Dict[str, Any]], str, Optional[str]]:
         expected_id = _expected_post_id(url)
         errors: List[str] = []
+        attempts: List[str] = []
         final_url = url
-        for user_agent in (MOBILE_UA, DESKTOP_UA):
-            try:
-                request = Request(
-                    url, headers=self._headers(user_agent, cookies_path))
-                with urlopen(request, timeout=30) as response:
-                    self._capture_cookies(response)
-                    final_url = response.geturl() or url
-                    html = response.read().decode("utf-8", "ignore")
-            except HTTPError as exc:
-                errors.append(
-                    f"Could not load TikTok post page (HTTP {exc.code}) — "
-                    "it may require login or be blocked in this region; "
-                    "try again with cookies.txt")
+        www_item = None
+        for label, user_agent in (("mobile", MOBILE_UA),
+                                  ("desktop", DESKTOP_UA)):
+            body, final, _code, http_error = self._http_get(
+                url, self._headers(user_agent, cookies_path),
+                timeout=30, capture_cookies=True)
+            if body is None:
+                attempts.append(f"{label} {http_error}")
+                errors.append(f"Could not load TikTok post page: {http_error}")
                 continue
-            except Exception as exc:
-                errors.append(f"Could not load TikTok post page: {exc}")
-                continue
+            final_url = final or url
             if expected_id is None:
                 expected_id = _expected_post_id(final_url)
-            item, error = _parse_item(html, expected_id)
+            item, error = _parse_item(body, expected_id)
             if item:
                 item_id = str(item.get("id") or "")
                 if expected_id and item_id and item_id != expected_id:
+                    attempts.append(f"{label} wrong post id {item_id}")
                     errors.append(
                         "TikTok page did not include this post (login "
                         "wall, private/deleted post, or blocked region); "
                         "try again with cookies.txt")
                     continue
-                return item, final_url, None
-            if error:
-                errors.append(error)
-        if not errors:
-            errors.append("Could not load TikTok post page")
+                normalized = _normalize_aweme(item, expected_id) or item
+                if _usable_item(normalized):
+                    self._last_routes = [("www", f"{label} ok")]
+                    return normalized, final_url, None
+                if www_item is None:
+                    www_item = normalized
+                attempts.append(
+                    f"{label} post data without media urls")
+                continue
+            if http_error:
+                attempts.append(f"{label} {http_error}")
+                errors.append(
+                    f"Could not load TikTok post page ({http_error}) — "
+                    "it may require login or be blocked in this region; "
+                    "try again with cookies.txt")
+            else:
+                match = re.search(
+                    r"statusCode (\d+)(?:: ([^)]*))?", error or "")
+                if match:
+                    detail = f"statusCode {match.group(1)}"
+                    if match.group(2):
+                        detail += f" {match.group(2)}"
+                    attempts.append(f"{label} {_short_status(detail, 80)}")
+                else:
+                    attempts.append(f"{label} {_short_status(error, 80)}")
+                if error:
+                    errors.append(error)
+        routes: List[Tuple[str, str]] = [
+            ("www", "; ".join(attempts) or "failed")]
+        if expected_id is None and www_item:
+            expected_id = str(www_item.get("id") or "") or None
+        if not expected_id:
+            routes.append((
+                "embed/web-api/app-api/oembed",
+                "skipped (post id unknown)"))
+        else:
+            route_calls = [
+                ("embed", lambda: self._route_embed(
+                    expected_id, cookies_path)),
+                ("web-api", lambda: self._route_web_api(
+                    expected_id, final_url, cookies_path)),
+            ]
+            route_calls.extend(
+                (label, (lambda host=host: self._route_app_api(
+                    host, expected_id)))
+                for label, host in APP_API_HOSTS)
+            for name, call in route_calls:
+                item, status = call()
+                routes.append((name, status))
+                if item and _usable_item(item):
+                    item = self._enrich_oembed(
+                        item, expected_id, final_url, cookies_path, routes)
+                    self._last_routes = routes
+                    return item, final_url, None
+                if item and www_item is None:
+                    www_item = item
+            enriched, status = self._route_oembed(
+                expected_id, final_url, cookies_path, item=www_item)
+            routes.append(("oembed", status))
+            if enriched is not None:
+                www_item = enriched
+        self._last_routes = routes
         status_errors = [error for error in errors if "statusCode" in error]
-        preferred = max(status_errors, key=len) if status_errors else None
-        return None, final_url, preferred or errors[0]
+        if status_errors:
+            primary = max(status_errors, key=len)
+        elif errors:
+            primary = errors[0]
+        elif www_item:
+            primary = (
+                "TikTok post data did not include downloadable media "
+                "urls (login wall, private/deleted post, or blocked "
+                "region); try again with cookies.txt")
+        else:
+            primary = "Could not load TikTok post page"
+        return www_item, final_url, (
+            f"{primary} Routes tried: {_routes_summary(routes)}.")
+
 
     def _photo_info(self, item: Dict[str, Any], url: str) -> Dict[str, Any]:
         image_lists = _image_url_lists(item)
