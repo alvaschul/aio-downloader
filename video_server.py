@@ -589,6 +589,18 @@ def run_yt_dlp_download_using_external_aria2(url, outdir, fmt, cookies_path=None
         msg = "Downloaded via aria2c"
     return ok, msg
 
+def _snapshot_files(outdir):
+    snapshot = {}
+    for path in Path(outdir).rglob("*"):
+        try:
+            if path.is_file():
+                stat = path.stat()
+                snapshot[str(path)] = [stat.st_mtime_ns, stat.st_size]
+        except OSError:
+            continue
+    return snapshot
+
+
 def maybe_upload(jobid):
     if not GDRIVE_AVAILABLE:
         return
@@ -606,30 +618,30 @@ def maybe_upload(jobid):
         start_ts = None
     candidates = []
     try:
-        for fn in os.listdir(outdir):
-            if Path(fn).suffix.lower() in _gdrive_mod.MEDIA_EXTENSIONS:
-                fp = outdir / fn
-                try:
-                    mtime = _dt.fromtimestamp(fp.stat().st_mtime)
-                except Exception:
+        for fp in outdir.rglob("*"):
+            if fp.suffix.lower() not in _gdrive_mod.MEDIA_EXTENSIONS:
+                continue
+            try:
+                if not fp.is_file():
                     continue
-                try:
-                    signature = [fp.stat().st_mtime_ns, fp.stat().st_size]
-                except OSError:
+                stat = fp.stat()
+                mtime = _dt.fromtimestamp(stat.st_mtime)
+                signature = [stat.st_mtime_ns, stat.st_size]
+            except Exception:
+                continue
+            previous = before_files.get(str(fp)) if before_files else None
+            if before_files is not None:
+                if previous == signature:
                     continue
-                previous = before_files.get(str(fp))
-                if before_files is not None:
-                    if previous == signature:
-                        continue
-                elif start_ts and mtime < start_ts:
-                    continue
-                candidates.append((mtime, fp))
+            elif start_ts and mtime < start_ts:
+                continue
+            candidates.append((mtime, fp))
     except Exception as e:
         logger.warning(f"Auto-upload for job {jobid}: could not scan {outdir}: {e}")
         return
     if not candidates:
         return
-    candidates.sort()
+    candidates.sort(key=lambda item: (item[0], str(item[1])))
     with JOBS_LOCK:
         claimed_now = []
         for _, fp in candidates:
@@ -803,11 +815,7 @@ def process_job(jobid):
     outdir = Path(job.get("outdir") or OUT_DIR)
     outdir.mkdir(parents=True, exist_ok=True)
     with JOBS_LOCK:
-        job["before_files"] = {
-            str(path): [path.stat().st_mtime_ns, path.stat().st_size]
-            for path in outdir.iterdir()
-            if path.is_file()
-        }
+        job["before_files"] = _snapshot_files(outdir)
         save_jobs()
 
     def _cb(pct, speed, err, downloaded=None, total=None):

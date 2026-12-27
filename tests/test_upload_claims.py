@@ -95,6 +95,39 @@ class UploadClaimTests(unittest.TestCase):
         self.assertIn("gdrive_note", job)
         self.assertNotIn("gdrive", job)
 
+    def test_snapshot_files_is_recursive(self):
+        top = self._write_media()
+        folder = self.outdir / "author_123"
+        folder.mkdir()
+        nested = folder / "01.jpg"
+        nested.write_bytes(b"\x00" * 32)
+        snapshot = video_server._snapshot_files(self.outdir)
+        self.assertIn(str(top), snapshot)
+        self.assertIn(str(nested), snapshot)
+        self.assertEqual(snapshot[str(nested)][1], 32)
+
+    def test_nested_folder_images_uploaded_recursively(self):
+        old_folder = self.outdir / "oldauthor_999"
+        old_folder.mkdir()
+        old = old_folder / "01.jpg"
+        old.write_bytes(b"\x00" * 32)
+        before = video_server._snapshot_files(self.outdir)
+        folder = self.outdir / "joseandrade87717_7714212528582167815"
+        folder.mkdir()
+        first = folder / "01.jpg"
+        second = folder / "02.webp"
+        first.write_bytes(b"\x00" * 64)
+        second.write_bytes(b"\x00" * 48)
+        self._make_job("job-nested")
+        with video_server.JOBS_LOCK:
+            video_server.JOBS["job-nested"]["before_files"] = before
+        video_server.maybe_upload("job-nested")
+        self.assertEqual(
+            sorted(self.fake.calls[0]), sorted([str(first), str(second)]))
+        self.assertNotIn(str(old), self.fake.calls[0])
+        self.assertEqual(
+            video_server.JOBS["job-nested"]["gdrive"]["count"], 2)
+
     def test_claim_released_when_upload_pass_raises(self):
         fp = self._write_media()
 
