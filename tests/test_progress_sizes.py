@@ -127,7 +127,7 @@ class JobRecordSizeTests(unittest.TestCase):
             try:
                 with patch.object(
                         video_server._gdrive_mod, "upload_completed_files",
-                        lambda paths, uploader=None: ([], [])):
+                        lambda paths, uploader=None, **kwargs: ([], [])):
                     video_server.process_job(jobid)
             finally:
                 with video_server.JOBS_LOCK:

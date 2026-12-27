@@ -15,7 +15,7 @@ class FakeUploads:
     def __init__(self):
         self.calls = []
 
-    def __call__(self, paths, uploader=None):
+    def __call__(self, paths, uploader=None, **kwargs):
         paths = [str(p) for p in paths]
         self.calls.append(paths)
         uploaded = [{
@@ -131,7 +131,7 @@ class UploadClaimTests(unittest.TestCase):
     def test_claim_released_when_upload_pass_raises(self):
         fp = self._write_media()
 
-        def boom(paths, uploader=None):
+        def boom(paths, uploader=None, **kwargs):
             raise RuntimeError("drive exploded")
 
         video_server._gdrive_mod.upload_completed_files = boom

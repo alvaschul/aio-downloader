@@ -678,9 +678,7 @@ def maybe_upload(jobid):
                 j["gdrive_dest"] = drive_dest_label(job_folder)
                 save_jobs()
         uploaded, errors = _gdrive_mod.upload_completed_files(
-            completed,
-            uploader=lambda p: _gdrive_mod.upload_to_nagato(p, folder=job_folder),
-        )
+            completed, folder=job_folder, base_dir=outdir)
         if GDRIVE_DELETE_LOCAL:
             for item in uploaded:
                 target = Path(item["path"])

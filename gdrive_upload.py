@@ -1,3 +1,4 @@
+import inspect
 import os
 import re
 import sys
@@ -102,24 +103,42 @@ def _validate_folder_id(service, folder_id):
     return folder_id
 
 
-def _find_or_create_folder(service, name):
-    if name in _folder_id_cache:
-        return _folder_id_cache[name]
+def _find_or_create_folder(service, name, parent_id=None):
+    cache_key = (parent_id or "", name)
+    if cache_key in _folder_id_cache:
+        return _folder_id_cache[cache_key]
     q = (
         f"name = '{name.replace(chr(39), chr(92) + chr(39))}' and "
         "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
     )
-    found = service.files().list(q=q, fields="files(id,name)", pageSize=1).execute()
+    if parent_id:
+        q += f" and '{parent_id}' in parents"
+    found = service.files().list(
+        q=q, fields="files(id,name,parents)", pageSize=100).execute()
     files = found.get("files") or []
+    if parent_id:
+        files = [f for f in files if parent_id in (f.get("parents") or [])] or files[:1]
     if files:
         folder_id = files[0]["id"]
     else:
+        body = {"name": name, "mimeType": "application/vnd.google-apps.folder"}
+        if parent_id:
+            body["parents"] = [parent_id]
         created = service.files().create(
-            body={"name": name, "mimeType": "application/vnd.google-apps.folder"},
-            fields="id,name",
-        ).execute()
+            body=body, fields="id,name,parents").execute()
         folder_id = created["id"]
-    _folder_id_cache[name] = folder_id
+    _folder_id_cache[cache_key] = folder_id
+    return folder_id
+
+
+def resolve_subfolder_id(service, root_folder_id, relative_path):
+    parts = []
+    if relative_path:
+        rel = Path(relative_path)
+        parts = [part for part in rel.parent.parts if part not in ("", ".", "..", "/")]
+    folder_id = root_folder_id
+    for part in parts:
+        folder_id = _find_or_create_folder(service, part, parent_id=folder_id)
     return folder_id
 
 
@@ -177,8 +196,9 @@ def create_folder(name, account=None):
     return {"id": folder_id, "name": name}
 
 
-def upload_file(service, path, folder_id=None):
+def upload_file(service, path, folder_id=None, relative_path=None):
     name = os.path.basename(path)
+    folder_id = resolve_subfolder_id(service, folder_id, relative_path)
     size = os.path.getsize(path)
     if size > MAX_FILE_BYTES:
         limit_mb = MAX_FILE_BYTES // (1024 * 1024)
@@ -186,13 +206,24 @@ def upload_file(service, path, folder_id=None):
     q = f"name = '{name.replace(chr(39), chr(92)+chr(39))}' and trashed = false"
     if folder_id:
         q += f" and '{folder_id}' in parents"
-    existing = service.files().list(q=q, fields="files(id,name,size)", pageSize=1).execute()
-    if existing.get("files"):
-        remote = existing["files"][0]
+    existing = service.files().list(
+        q=q, fields="files(id,name,size,parents,webViewLink)", pageSize=100).execute()
+    remotes = existing.get("files") or []
+    if folder_id:
+        in_folder = [r for r in remotes if folder_id in (r.get("parents") or [])]
+        remotes = in_folder or remotes
+    for remote in remotes:
+        remote_size = remote.get("size")
+        if remote_size is not None and int(remote_size) == size:
+            print(f"  SKIP (already uploaded): {name}")
+            return remote
+    if remotes:
+        remote = remotes[0]
         remote_size = remote.get("size")
         if remote_size is not None and int(remote_size) != size:
+            where = f"{Path(relative_path).parent.as_posix()}/" if relative_path and str(Path(relative_path).parent) != "." else ""
             raise ValueError(
-                f"Drive already has a different file named '{name}' "
+                f"Drive already has a different file named '{where}{name}' "
                 f"({remote_size} bytes vs local {size}) — refusing to skip"
             )
         print(f"  SKIP (already uploaded): {name}")
@@ -214,7 +245,7 @@ def upload_file(service, path, folder_id=None):
     return r
 
 
-def upload_to_nagato(path, folder=None, account=None):
+def upload_to_nagato(path, folder=None, account=None, relative_path=None):
     try:
         service = get_service(account=account)
         folder_id = resolve_folder_id(service, folder)
@@ -223,7 +254,7 @@ def upload_to_nagato(path, folder=None, account=None):
                 "no Drive destination configured — set a default folder in "
                 "Settings or GDRIVE_FOLDER_ID; auto-upload disabled"
             )
-        r = upload_file(service, path, folder_id)
+        r = upload_file(service, path, folder_id, relative_path=relative_path)
         return True, r
     except Exception as e:
         return False, str(e)
@@ -231,7 +262,6 @@ def upload_to_nagato(path, folder=None, account=None):
 
 def iter_completed_media(paths):
     seen_paths = set()
-    seen_names = set()
     for raw_path in paths:
         path = Path(raw_path)
         try:
@@ -246,22 +276,37 @@ def iter_completed_media(paths):
         if any(resolved.name.lower().endswith(suffix) for suffix in TEMP_SUFFIXES):
             continue
         key = str(resolved)
-        name = resolved.name.lower()
-        if key in seen_paths or name in seen_names:
+        if key in seen_paths:
             continue
         seen_paths.add(key)
-        seen_names.add(name)
         yield resolved
 
 
-def upload_completed_files(paths, uploader=None, folder=None, account=None):
+def upload_completed_files(paths, uploader=None, folder=None, account=None, base_dir=None):
     if uploader is None:
-        uploader = lambda p: upload_to_nagato(p, folder=folder, account=account)
+        uploader = lambda p, rel=None: upload_to_nagato(
+            p, folder=folder, account=account, relative_path=rel)
+    base = Path(base_dir).resolve() if base_dir else None
+    positional = [param for param in inspect.signature(uploader).parameters.values()
+                  if param.kind in (inspect.Parameter.POSITIONAL_ONLY,
+                                    inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                                    inspect.Parameter.VAR_POSITIONAL)]
+    accepts_relative = len(positional) > 1 or any(
+        param.kind == inspect.Parameter.VAR_POSITIONAL for param in positional)
     uploaded = []
     errors = []
     for target in iter_completed_media(paths):
+        relative_path = Path(target.name)
+        if base is not None:
+            try:
+                relative_path = target.relative_to(base)
+            except ValueError:
+                relative_path = Path(target.name)
         try:
-            ok, result = uploader(str(target))
+            if accepts_relative:
+                ok, result = uploader(str(target), relative_path)
+            else:
+                ok, result = uploader(str(target))
             if ok:
                 try:
                     size = target.stat().st_size
@@ -270,14 +315,15 @@ def upload_completed_files(paths, uploader=None, folder=None, account=None):
                 uploaded.append({
                     "id": result.get("id"),
                     "name": result.get("name") or target.name,
+                    "relative_path": relative_path.as_posix(),
                     "link": result.get("webViewLink"),
                     "path": str(target),
                     "size": size,
                 })
             else:
-                errors.append(f"{target.name}: {str(result)[:120]}")
+                errors.append(f"{relative_path.as_posix()}: {str(result)[:160]}")
         except Exception as exc:
-            errors.append(f"{target.name}: {str(exc)[:120]}")
+            errors.append(f"{relative_path.as_posix()}: {str(exc)[:160]}")
     return uploaded, errors
 
 
@@ -401,9 +447,9 @@ def main():
     if directory:
         video_exts = (".mp4", ".mkv", ".webm", ".mov", ".avi",
                       ".jpg", ".jpeg", ".png", ".webp", ".gif")
-        for fn in sorted(os.listdir(directory)):
-            if fn.lower().endswith(video_exts):
-                files.append(os.path.join(directory, fn))
+        for fp in sorted(Path(directory).rglob("*")):
+            if fp.is_file() and fp.suffix.lower() in video_exts:
+                files.append(str(fp))
 
     if not files:
         print("no files to upload")
@@ -418,7 +464,8 @@ def main():
         size = os.path.getsize(f)
         print(f"Uploading {os.path.basename(f)} ({size/1e6:.1f} MB)...")
         try:
-            r = upload_file(service, f, folder_id)
+            rel = Path(f).relative_to(directory) if directory else None
+            r = upload_file(service, f, folder_id, relative_path=rel)
             print(f"  OK id={r.get('id')} link={r.get('webViewLink')}")
         except Exception as e:
             print(f"  FAIL: {e}")
