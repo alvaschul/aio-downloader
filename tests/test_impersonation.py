@@ -81,6 +81,8 @@ class InstagramLegTests(unittest.TestCase):
         ext = InstagramExtractor()
         with tempfile.TemporaryDirectory() as outdir, \
                 available(True), \
+                patch.object(ext, "_fetch_post",
+                             return_value=(None, [("embed", "login wall")])), \
                 patch("extractors.sites.instagram._run_streaming", fake_run):
             ok, _msg = ext.download(REEL_URL, outdir, "best", None)
         self.assertTrue(ok)

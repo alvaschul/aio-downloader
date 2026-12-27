@@ -210,7 +210,7 @@ vidget status <JOB_ID>
 
 ### Built-in Extractors (Optimized)
 - **YouTube** - Videos, playlists, shorts, live streams
-- **Instagram** - Videos, reels, posts (requires cookies)
+- **Instagram** - Photo posts, carousels (all items, mixed photo/video), reels and videos via embed/page/GraphQL routes, saved as `<author>_<code>/01.jpg|mp4`; gated/private posts need a cookies.txt containing the `sessionid` cookie
 - **TikTok** - Individual videos
 - **Twitch** - Streams and VODs
 - **Twitter/X** - Tweets with video
@@ -503,7 +503,7 @@ yt-dlp --dump-json "https://..." | head -50
 ```
 
 ### Instagram/Private content downloads fail
-Make sure to provide valid cookies exported from your browser:
+Age-restricted, private or region-gated posts need valid cookies exported from a logged-in browser — the file must contain the `sessionid` cookie for instagram.com:
 ```bash
 vidget download "https://instagram.com/..." --cookies ~/.cookies.txt
 ```
